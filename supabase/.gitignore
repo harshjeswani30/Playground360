@@ -1,0 +1,9 @@
+# Supabase CLI local state — not for version control
+.branches
+.temp
+
+# Local env files
+.env
+.env.local
+.env.*.local
+.env.keys

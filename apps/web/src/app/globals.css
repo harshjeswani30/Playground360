@@ -1,0 +1,721 @@
+@import 'tailwindcss';
+
+/* =============================================================================
+   Playground design tokens (§41)
+
+   Core identity: a large cream-paper playground surrounded by dark, readable
+   chrome. The paper is the product; the chrome gets out of its way.
+
+   Tokens are defined once here and consumed both by Tailwind utilities and by
+   the Canvas2D renderer (see packages/canvas/src/theme.ts), so the paper tone
+   on the canvas and the paper tone in a floating panel are the same value.
+   ============================================================================= */
+
+@theme {
+  /* ---- paper -------------------------------------------------------- */
+  --color-paper: #f7f1e3;
+  --color-paper-raised: #fffdf7;
+  --color-paper-sunken: #efe7d5;
+  --color-paper-edge: #e3d9c4;
+
+  /* ---- ink ----------------------------------------------------------- */
+  --color-ink: #2b2724;
+  --color-ink-soft: #6b6259;
+  --color-ink-faint: #9a9086;
+
+  /* ---- chrome (dark UI surfaces) -------------------------------------- */
+  --color-chrome: #1c1a18;
+  --color-chrome-raised: #262320;
+  --color-chrome-hover: #302c28;
+  --color-chrome-border: #3a3531;
+  --color-chrome-text: #ece7de;
+  --color-chrome-muted: #a39a8e;
+
+  /* ---- accent --------------------------------------------------------- */
+  --color-accent: #c9713f;
+  --color-accent-hover: #b86335;
+  --color-accent-soft: #f0d9c8;
+  --color-accent-ink: #7d3f1c;
+
+  /* ---- semantic -------------------------------------------------------- */
+  --color-success: #4a8b5c;
+  --color-success-soft: #dcebe0;
+  --color-warning: #c9922f;
+  --color-warning-soft: #f6e8c8;
+  --color-danger: #c04a3e;
+  --color-danger-soft: #f3dcd9;
+  --color-info: #3d7fbf;
+  --color-info-soft: #d9e6f3;
+
+  /* ---- radius ----------------------------------------------------------- */
+  --radius-panel: 14px;
+  --radius-control: 9px;
+  --radius-pill: 999px;
+
+  /* ---- shadow ------------------------------------------------------------ */
+  --shadow-panel: 0 12px 32px -8px rgb(40 34 26 / 0.28), 0 2px 8px -2px rgb(40 34 26 / 0.16);
+  --shadow-float: 0 6px 18px -4px rgb(40 34 26 / 0.24), 0 1px 4px rgb(40 34 26 / 0.12);
+  --shadow-inset: inset 0 1px 0 rgb(255 255 255 / 0.06);
+
+  /* ---- typography --------------------------------------------------------- */
+  --font-sans: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-serif: 'Source Serif 4', Georgia, 'Times New Roman', serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', Consolas, 'Liberation Mono', monospace;
+  --font-hand: 'Caveat', 'Bradley Hand', 'Segoe Script', cursive;
+
+  /* ---- motion --------------------------------------------------------------- */
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+
+/* =============================================================================
+   Base
+   ============================================================================= */
+
+@layer base {
+  * {
+    border-color: var(--color-paper-edge);
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* The canvas owns pointer gestures; browser overscroll and pinch-zoom would
+     fight with pan/zoom, so they are disabled on the playground surface only. */
+  body[data-surface='playground'] {
+    overscroll-behavior: none;
+    touch-action: none;
+    overflow: hidden;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  ::selection {
+    background-color: var(--color-accent-soft);
+    color: var(--color-accent-ink);
+  }
+
+  /* Scrollbars inside dark chrome. */
+  .chrome-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-chrome-border) transparent;
+  }
+  .chrome-scroll::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .chrome-scroll::-webkit-scrollbar-thumb {
+    background-color: var(--color-chrome-border);
+    border-radius: 999px;
+  }
+  .chrome-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* =============================================================================
+   Components
+   ============================================================================= */
+
+@layer components {
+  /* ---- surfaces -------------------------------------------------------- */
+
+  .panel {
+    background-color: var(--color-paper-raised);
+    border: 1px solid var(--color-paper-edge);
+    border-radius: var(--radius-panel);
+    box-shadow: var(--shadow-panel);
+  }
+
+  .panel-chrome {
+    background-color: var(--color-chrome-raised);
+    border: 1px solid var(--color-chrome-border);
+    border-radius: var(--radius-panel);
+    box-shadow: var(--shadow-panel), var(--shadow-inset);
+    color: var(--color-chrome-text);
+  }
+
+  /* Floating overlay pinned to the viewport, never to the canvas (§14). */
+  .overlay {
+    position: fixed;
+    z-index: 40;
+    pointer-events: auto;
+  }
+
+  /* ---- buttons ---------------------------------------------------------- */
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border-radius: var(--radius-control);
+    font-size: 0.875rem;
+    font-weight: 500;
+    line-height: 1;
+    padding: 0.5rem 0.875rem;
+    transition:
+      background-color 120ms var(--ease-out-expo),
+      color 120ms var(--ease-out-expo),
+      border-color 120ms var(--ease-out-expo),
+      transform 80ms var(--ease-out-expo);
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .btn:active:not(:disabled) {
+    transform: translateY(0.5px);
+  }
+
+  .btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .btn-primary {
+    background-color: var(--color-accent);
+    color: #fff;
+    border: 1px solid transparent;
+  }
+  .btn-primary:hover:not(:disabled) {
+    background-color: var(--color-accent-hover);
+  }
+
+  .btn-secondary {
+    background-color: var(--color-paper-raised);
+    color: var(--color-ink);
+    border: 1px solid var(--color-paper-edge);
+  }
+  .btn-secondary:hover:not(:disabled) {
+    background-color: var(--color-paper-sunken);
+  }
+
+  .btn-ghost {
+    background-color: transparent;
+    color: var(--color-ink-soft);
+    border: 1px solid transparent;
+  }
+  .btn-ghost:hover:not(:disabled) {
+    background-color: rgb(0 0 0 / 0.05);
+    color: var(--color-ink);
+  }
+
+  .btn-chrome {
+    background-color: var(--color-chrome-raised);
+    color: var(--color-chrome-text);
+    border: 1px solid var(--color-chrome-border);
+  }
+  .btn-chrome:hover:not(:disabled) {
+    background-color: var(--color-chrome-hover);
+  }
+
+  .btn-danger {
+    background-color: var(--color-danger);
+    color: #fff;
+    border: 1px solid transparent;
+  }
+  .btn-danger:hover:not(:disabled) {
+    filter: brightness(0.93);
+  }
+
+  .btn-sm {
+    padding: 0.3125rem 0.625rem;
+    font-size: 0.8125rem;
+  }
+  .btn-lg {
+    padding: 0.6875rem 1.25rem;
+    font-size: 0.9375rem;
+  }
+  .btn-icon {
+    padding: 0.5rem;
+    aspect-ratio: 1;
+  }
+
+  /* ---- form controls ------------------------------------------------------ */
+
+  .field {
+    display: block;
+    width: 100%;
+    background-color: var(--color-paper-raised);
+    border: 1px solid var(--color-paper-edge);
+    border-radius: var(--radius-control);
+    padding: 0.5625rem 0.75rem;
+    font-size: 0.875rem;
+    color: var(--color-ink);
+    transition:
+      border-color 120ms var(--ease-out-expo),
+      box-shadow 120ms var(--ease-out-expo);
+  }
+  .field::placeholder {
+    color: var(--color-ink-faint);
+  }
+  .field:focus {
+    outline: none;
+    border-color: var(--color-accent);
+    box-shadow: 0 0 0 3px rgb(201 113 63 / 0.14);
+  }
+  .field[aria-invalid='true'] {
+    border-color: var(--color-danger);
+  }
+  .field[aria-invalid='true']:focus {
+    box-shadow: 0 0 0 3px rgb(192 74 62 / 0.14);
+  }
+
+  .field-chrome {
+    background-color: var(--color-chrome);
+    border-color: var(--color-chrome-border);
+    color: var(--color-chrome-text);
+  }
+  .field-chrome::placeholder {
+    color: var(--color-chrome-muted);
+  }
+
+  .label {
+    display: block;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--color-ink-soft);
+    margin-bottom: 0.375rem;
+  }
+
+  .hint {
+    font-size: 0.75rem;
+    color: var(--color-ink-faint);
+    margin-top: 0.375rem;
+  }
+
+  .error-text {
+    font-size: 0.75rem;
+    color: var(--color-danger);
+    margin-top: 0.375rem;
+  }
+
+  /* ---- badges ------------------------------------------------------------- */
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    border-radius: var(--radius-pill);
+    padding: 0.125rem 0.5rem;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+  }
+  .badge-neutral {
+    background-color: var(--color-paper-sunken);
+    color: var(--color-ink-soft);
+  }
+  .badge-accent {
+    background-color: var(--color-accent-soft);
+    color: var(--color-accent-ink);
+  }
+  .badge-success {
+    background-color: var(--color-success-soft);
+    color: #2f5c3b;
+  }
+  .badge-warning {
+    background-color: var(--color-warning-soft);
+    color: #7a5a15;
+  }
+  .badge-danger {
+    background-color: var(--color-danger-soft);
+    color: #822f26;
+  }
+  .badge-info {
+    background-color: var(--color-info-soft);
+    color: #23517d;
+  }
+
+  /* ---- tooltip -------------------------------------------------------------- */
+
+  .tooltip {
+    position: absolute;
+    z-index: 60;
+    background-color: var(--color-chrome);
+    color: var(--color-chrome-text);
+    font-size: 0.75rem;
+    padding: 0.3125rem 0.5rem;
+    border-radius: 6px;
+    box-shadow: var(--shadow-float);
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
+  /* ---- menus ----------------------------------------------------------------- */
+
+  .menu {
+    min-width: 12rem;
+    padding: 0.3125rem;
+    background-color: var(--color-chrome-raised);
+    border: 1px solid var(--color-chrome-border);
+    border-radius: var(--radius-control);
+    box-shadow: var(--shadow-panel);
+  }
+
+  .menu-item {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    width: 100%;
+    padding: 0.4375rem 0.625rem;
+    border-radius: 6px;
+    font-size: 0.8125rem;
+    color: var(--color-chrome-text);
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 90ms var(--ease-out-expo);
+  }
+  .menu-item:hover:not(:disabled),
+  .menu-item[data-active='true'] {
+    background-color: var(--color-chrome-hover);
+  }
+  .menu-item:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .menu-item-danger {
+    color: #e08a80;
+  }
+
+  .menu-separator {
+    height: 1px;
+    margin: 0.3125rem 0;
+    background-color: var(--color-chrome-border);
+  }
+
+  /* ---- toolbar --------------------------------------------------------------- */
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 0.125rem;
+    padding: 0.3125rem;
+    background-color: var(--color-chrome-raised);
+    border: 1px solid var(--color-chrome-border);
+    border-radius: var(--radius-panel);
+    box-shadow: var(--shadow-panel), var(--shadow-inset);
+  }
+
+  .tool-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.125rem;
+    height: 2.125rem;
+    border-radius: 8px;
+    color: var(--color-chrome-muted);
+    cursor: pointer;
+    transition:
+      background-color 100ms var(--ease-out-expo),
+      color 100ms var(--ease-out-expo);
+  }
+  .tool-button:hover:not(:disabled) {
+    background-color: var(--color-chrome-hover);
+    color: var(--color-chrome-text);
+  }
+  .tool-button[data-active='true'] {
+    background-color: var(--color-accent);
+    color: #fff;
+  }
+  .tool-button:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+
+  /*
+   * Two-column tool palette.
+   *
+   * The palette outgrew one column once the app buttons were added: at ~29
+   * rows it was taller than a laptop viewport and got clipped top and bottom,
+   * which is the worst failure a toolbar can have — a tool that exists but
+   * cannot be reached looks like a missing feature.
+   *
+   * Two balanced columns halve the height, and the max-height guard means a
+   * genuinely short window scrolls instead of hiding tools. `align-items:
+   * flex-start` is deliberate: centring on a scroll container is the classic
+   * flexbox trap where overflowing content is clipped at the top and cannot be
+   * scrolled back into view.
+   */
+  .toolbar-columns {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 0.375rem;
+    max-height: calc(100dvh - 1.5rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    /* The scrollbar is hidden because the column gap already reads as a
+       separator, and a visible one would flicker in and out as the selection
+       actions come and go. Wheel and keyboard scrolling still work. */
+    scrollbar-width: none;
+  }
+  .toolbar-columns::-webkit-scrollbar {
+    display: none;
+  }
+
+  .toolbar-column {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.125rem;
+  }
+
+  /*
+   * Section columns (Miro pattern): one column of round section buttons that
+   * each open a flyout, plus the detached history chip. Larger buttons than
+   * the classic palette because a section button carries a whole subsection.
+   */
+  .toolbar-sections {
+    flex-direction: column;
+    align-items: center;
+    gap: 0.25rem;
+    max-height: calc(100dvh - 6rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+    padding: 0.5rem 0.375rem;
+  }
+  .toolbar-sections::-webkit-scrollbar {
+    display: none;
+  }
+  .toolbar-sections .tool-button {
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+
+  .toolbar-divider {
+    width: 1px;
+    height: 1.25rem;
+    margin: 0 0.25rem;
+    background-color: var(--color-chrome-border);
+  }
+
+  /* Horizontal rule between groups inside one column. */
+  .toolbar-rule {
+    width: 100%;
+    height: 1px;
+    margin: 0.25rem 0;
+    flex-shrink: 0;
+    background-color: var(--color-chrome-border);
+  }
+
+  /* ---- skeleton ---------------------------------------------------------------- */
+
+  .skeleton {
+    background: linear-gradient(
+      90deg,
+      var(--color-paper-sunken) 25%,
+      var(--color-paper-edge) 50%,
+      var(--color-paper-sunken) 75%
+    );
+    background-size: 200% 100%;
+    animation: skeleton-shimmer 1.4s ease-in-out infinite;
+    border-radius: 6px;
+  }
+}
+
+/* =============================================================================
+   Utilities & animation
+   ============================================================================= */
+
+@layer utilities {
+  .paper-texture {
+    /* A very low-contrast fibre pattern. Rendered as a CSS gradient rather than
+       an image so it costs no network request and scales at any zoom. */
+    background-image:
+      radial-gradient(circle at 20% 30%, rgb(160 140 110 / 0.035) 0.5px, transparent 0.5px),
+      radial-gradient(circle at 70% 65%, rgb(160 140 110 / 0.03) 0.5px, transparent 0.5px),
+      radial-gradient(circle at 45% 85%, rgb(160 140 110 / 0.025) 0.5px, transparent 0.5px);
+    background-size: 28px 28px, 37px 37px, 43px 43px;
+  }
+
+  .no-select {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  .drag-none {
+    -webkit-user-drag: none;
+  }
+
+  .animate-in {
+    animation: fade-slide-in 180ms var(--ease-out-expo) both;
+  }
+  .animate-pop {
+    animation: pop-in 200ms var(--ease-spring) both;
+  }
+}
+
+@keyframes fade-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes skeleton-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+/* ---- document editor (TipTap) ------------------------------------------ */
+
+.prose-playground {
+  font-family: var(--font-serif);
+  color: var(--color-ink);
+  font-size: 17px;
+  line-height: 1.7;
+  outline: none;
+  min-height: 40vh;
+  caret-color: var(--color-accent);
+}
+
+.prose-playground > * + * { margin-top: 0.9em; }
+
+.prose-playground h1 { font-size: 1.9em; font-weight: 600; line-height: 1.25; margin-top: 1.4em; }
+.prose-playground h2 { font-size: 1.5em; font-weight: 600; line-height: 1.3; margin-top: 1.3em; }
+.prose-playground h3 { font-size: 1.2em; font-weight: 600; margin-top: 1.2em; }
+
+.prose-playground ul { list-style: disc; padding-left: 1.5em; }
+.prose-playground ol { list-style: decimal; padding-left: 1.5em; }
+.prose-playground li + li { margin-top: 0.25em; }
+
+.prose-playground blockquote {
+  border-left: 3px solid var(--color-paper-edge);
+  padding-left: 1em;
+  color: var(--color-ink-soft);
+  font-style: italic;
+}
+
+.prose-playground hr { border: none; border-top: 1px solid var(--color-paper-edge); margin: 1.6em 0; }
+
+.prose-playground a { color: var(--color-accent); text-decoration: underline; text-underline-offset: 2px; }
+
+.prose-playground img { max-width: 100%; border-radius: 8px; }
+
+.prose-playground table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 15px;
+}
+.prose-playground th,
+.prose-playground td {
+  border: 1px solid var(--color-paper-edge);
+  padding: 6px 10px;
+  text-align: left;
+}
+.prose-playground th { background: var(--color-paper-sunken); font-weight: 600; }
+
+.prose-playground ul[data-type='taskList'] {
+  list-style: none;
+  padding-left: 0.25em;
+}
+.prose-playground ul[data-type='taskList'] li {
+  display: flex;
+  gap: 0.55em;
+  align-items: baseline;
+}
+.prose-playground ul[data-type='taskList'] input {
+  accent-color: var(--color-accent);
+  transform: translateY(2px);
+}
+
+.prose-playground p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  color: var(--color-ink-faint);
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+
+.prose-playground .selection {
+  background: var(--color-accent-soft);
+}
+
+/* Remote cursor labels from the collaboration extension. */
+.collaboration-cursor__caret {
+  border-left: 1px solid;
+  border-right: 1px solid;
+  margin-left: -1px;
+  margin-right: -1px;
+  pointer-events: none;
+  position: relative;
+  word-break: normal;
+}
+.collaboration-cursor__label {
+  border-radius: 3px 3px 3px 0;
+  color: #fff;
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 600;
+  left: -1px;
+  line-height: normal;
+  padding: 0.1rem 0.3rem;
+  position: absolute;
+  top: -1.4em;
+  user-select: none;
+  white-space: nowrap;
+}
+
+@keyframes pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgb(74 139 92 / 0.5);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgb(74 139 92 / 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgb(74 139 92 / 0);
+  }
+}
+
+.speaking-ring {
+  animation: pulse-ring 1.6s var(--ease-out-expo) infinite;
+}

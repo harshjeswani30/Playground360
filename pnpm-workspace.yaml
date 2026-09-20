@@ -1,0 +1,20 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+
+# pnpm >= 10 reads these from the workspace file rather than package.json.
+overrides:
+  yjs: 13.6.32
+
+allowBuilds:
+  esbuild: true
+  sharp: true
+  # Native Argon2id binding. The app falls back to scrypt when this build is
+  # unavailable (see apps/web/src/lib/auth/password.ts), so it is allowed but
+  # never required for the project to run.
+  argon2: true
+  unrs-resolver: true
+  # dockerode's optional deps; safe postinstall scripts.
+  cpu-features: true
+  protobufjs: true
+  ssh2: true
