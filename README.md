@@ -111,3 +111,7 @@ pnpm typecheck      # all packages
 pnpm db:seed        # reseed demo data (safe: only touches @playground.local users)
 pnpm db:studio      # inspect the Supabase database
 ```
+
+## License
+
+[MIT](./LICENSE) © 2026 harshjeswani30
