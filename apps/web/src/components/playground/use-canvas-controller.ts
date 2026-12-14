@@ -45,6 +45,7 @@ import {
   selectionHandles,
   snapPoint,
   toolForShortcut,
+  zoomAt,
   zoomByWheel,
   zoomIn as zoomInViewport,
   zoomOut as zoomOutViewport,
@@ -243,6 +244,114 @@ export interface ExternalCardData {
 
 const LASER_TRAIL_MS = 900;
 
+// ---- motion feel ------------------------------------------------------------
+
+/** Time constant for easing a mouse-wheel notch: ~95% applied within 3×. */
+const WHEEL_EASE_MS = 75;
+/** Log-zoom per wheel pixel; matches `zoomByWheel` so a notch zooms the same amount. */
+const WHEEL_ZOOM_RATE = 0.0015;
+/** Time constant of the glide's slowdown after a drag-pan is released. */
+const GLIDE_DECAY_MS = 230;
+/** Only the last stretch of a drag decides the release speed. */
+const GLIDE_SAMPLE_MS = 90;
+/** Release speeds (screen px per ms) below this do not glide… */
+const GLIDE_MIN_SPEED = 0.3;
+/**
+ * …and above this are capped, so a hard flick cannot throw the canvas away:
+ * the longest glide is about GLIDE_MAX_SPEED × GLIDE_DECAY_MS ≈ 550 px.
+ */
+const GLIDE_MAX_SPEED = 2.4;
+/** Fastest the zoom percentage label re-renders during continuous zoom. */
+const ZOOM_LABEL_INTERVAL_MS = 80;
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+}
+
+interface MotionState {
+  panX: number;
+  panY: number;
+  zoomLog: number;
+  anchor: Point;
+  velocityX: number;
+  velocityY: number;
+}
+
+/**
+ * Advances eased wheel input and the release glide by one frame. Returns the
+ * moved viewport, or null when there is nothing in motion.
+ */
+function stepMotion(motion: MotionState, viewport: ViewportState, dt: number): ViewportState | null {
+  let next = viewport;
+  let moved = false;
+  const share = 1 - Math.exp(-dt / WHEEL_EASE_MS);
+
+  if (motion.panX !== 0 || motion.panY !== 0) {
+    const settled = Math.abs(motion.panX) < 0.5 && Math.abs(motion.panY) < 0.5;
+    const stepX = settled ? motion.panX : motion.panX * share;
+    const stepY = settled ? motion.panY : motion.panY * share;
+    next = pan(next, stepX, stepY);
+    motion.panX -= stepX;
+    motion.panY -= stepY;
+    if (settled) {
+      motion.panX = 0;
+      motion.panY = 0;
+    }
+    moved = true;
+  }
+
+  if (motion.zoomLog !== 0) {
+    const step = Math.abs(motion.zoomLog) < 0.0005 ? motion.zoomLog : motion.zoomLog * share;
+    const zoomed = zoomAt(next, motion.anchor, next.zoom * Math.exp(step));
+    if (zoomed.zoom === next.zoom) {
+      // At the zoom limit: drop the rest rather than pushing against it forever.
+      motion.zoomLog = 0;
+    } else {
+      motion.zoomLog -= step;
+      if (Math.abs(motion.zoomLog) < 1e-6) motion.zoomLog = 0;
+      next = zoomed;
+      moved = true;
+    }
+  }
+
+  if (motion.velocityX !== 0 || motion.velocityY !== 0) {
+    next = pan(next, motion.velocityX * dt, motion.velocityY * dt);
+    const decay = Math.exp(-dt / GLIDE_DECAY_MS);
+    motion.velocityX *= decay;
+    motion.velocityY *= decay;
+    if (Math.hypot(motion.velocityX, motion.velocityY) < 0.02) {
+      motion.velocityX = 0;
+      motion.velocityY = 0;
+    }
+    moved = true;
+  }
+
+  return moved ? next : null;
+}
+
+/** Starts the glide from the speed of the last stretch of a drag-pan. */
+function startGlide(motion: MotionState, samples: readonly { t: number; x: number; y: number }[]): void {
+  if (samples.length < 2 || prefersReducedMotion()) return;
+
+  const now = performance.now();
+  const last = samples[samples.length - 1]!;
+  // The pointer came to rest before letting go: the canvas should stay put.
+  if (now - last.t > 50) return;
+
+  const first = samples.find((sample) => last.t - sample.t <= GLIDE_SAMPLE_MS) ?? samples[0]!;
+  const elapsed = last.t - first.t;
+  if (elapsed <= 0) return;
+
+  const velocityX = (last.x - first.x) / elapsed;
+  const velocityY = (last.y - first.y) / elapsed;
+  const speed = Math.hypot(velocityX, velocityY);
+  if (speed < GLIDE_MIN_SPEED) return;
+
+  const scale = Math.min(1, GLIDE_MAX_SPEED / speed);
+  motion.velocityX = velocityX * scale;
+  motion.velocityY = velocityY * scale;
+}
+
 export function useCanvasController(options: CanvasControllerOptions): CanvasApi {
   const { doc, client, userId, canWrite } = options;
 
@@ -262,6 +371,24 @@ export function useCanvasController(options: CanvasControllerOptions): CanvasApi
   const animationRef = useRef<{ from: ViewportState; to: ViewportState; start: number } | null>(
     null,
   );
+  /**
+   * Movement fed by live input that settles on its own: eased mouse-wheel
+   * notches and the glide after a drag-pan is let go. Separate from
+   * `animationRef`, which flies to one fixed destination.
+   */
+  const motionRef = useRef({
+    /** Screen px of wheel scroll still to apply. */
+    panX: 0,
+    panY: 0,
+    /** Log-zoom of wheel zoom still to apply, about `anchor` (screen px). */
+    zoomLog: 0,
+    anchor: { x: 0, y: 0 } as Point,
+    /** Glide velocity in screen px per ms. */
+    velocityX: 0,
+    velocityY: 0,
+  });
+  /** Recent pointer positions while drag-panning, to measure release speed. */
+  const panSamplesRef = useRef<{ t: number; x: number; y: number }[]>([]);
   const imagesRef = useRef<Map<string, CanvasImageSource>>(new Map());
   const peersRef = useRef<PresenceUser[]>([]);
   const spaceHeldRef = useRef(false);
@@ -291,6 +418,41 @@ export function useCanvasController(options: CanvasControllerOptions): CanvasApi
   const markDirty = useCallback(() => {
     dirtyRef.current = true;
   }, []);
+
+  /**
+   * The zoom percentage is React state, and each change re-renders the whole
+   * playground. Set on every frame of a zoom, that cost halved the frame rate,
+   * so the label follows at most ~12 times a second, with a trailing update so
+   * it always settles on the exact value.
+   */
+  const zoomLabelRef = useRef<{ value: number; last: number; timer: ReturnType<typeof setTimeout> | null }>(
+    { value: 1, last: 0, timer: null },
+  );
+  const publishZoom = useCallback((value: number) => {
+    const label = zoomLabelRef.current;
+    label.value = value;
+    const wait = ZOOM_LABEL_INTERVAL_MS - (performance.now() - label.last);
+    if (wait <= 0) {
+      if (label.timer) clearTimeout(label.timer);
+      label.timer = null;
+      label.last = performance.now();
+      setZoom(value);
+    } else if (!label.timer) {
+      label.timer = setTimeout(() => {
+        label.timer = null;
+        label.last = performance.now();
+        setZoom(label.value);
+      }, wait);
+    }
+  }, []);
+
+  useEffect(
+    () => () => {
+      const timer = zoomLabelRef.current.timer;
+      if (timer) clearTimeout(timer);
+    },
+    [],
+  );
 
   // -------------------------------------------------------------------------
   // Document binding
@@ -408,12 +570,23 @@ export function useCanvasController(options: CanvasControllerOptions): CanvasApi
   // Viewport helpers
   // -------------------------------------------------------------------------
 
+  const stopMotion = useCallback(() => {
+    const motion = motionRef.current;
+    motion.panX = 0;
+    motion.panY = 0;
+    motion.zoomLog = 0;
+    motion.velocityX = 0;
+    motion.velocityY = 0;
+  }, []);
+
   const animateViewport = useCallback(
     (to: ViewportState) => {
+      // A flight to a destination replaces any glide or wheel easing in progress.
+      stopMotion();
       animationRef.current = { from: { ...viewportRef.current }, to, start: performance.now() };
       markDirty();
     },
-    [markDirty],
+    [markDirty, stopMotion],
   );
 
   const publishViewport = useMemo(() => {
@@ -440,11 +613,11 @@ export function useCanvasController(options: CanvasControllerOptions): CanvasApi
   const setViewport = useCallback(
     (next: ViewportState) => {
       viewportRef.current = next;
-      setZoom(next.zoom);
+      publishZoom(next.zoom);
       markDirty();
       publishViewport();
     },
-    [markDirty, publishViewport],
+    [markDirty, publishViewport, publishZoom],
   );
 
   // -------------------------------------------------------------------------
@@ -486,22 +659,39 @@ export function useCanvasController(options: CanvasControllerOptions): CanvasApi
 
   useEffect(() => {
     let frame = 0;
+    // This effect re-runs when the background or grid changes; redraw at once
+    // so the new paper shows without waiting for the next pan or edit.
+    dirtyRef.current = true;
+    let lastFrame = performance.now();
 
     const draw = () => {
       frame = requestAnimationFrame(draw);
 
+      const frameNow = performance.now();
+      // Clamped so a backgrounded tab does not jump the glide on return.
+      const dt = Math.min(48, frameNow - lastFrame);
+      lastFrame = frameNow;
+
       // Viewport animation (zoom-to-fit, follow) drives its own frames.
       const animation = animationRef.current;
       if (animation) {
-        const elapsed = performance.now() - animation.start;
+        const elapsed = frameNow - animation.start;
         const t = Math.min(1, elapsed / 260);
         viewportRef.current = lerpViewport(animation.from, animation.to, easeOutCubic(t));
         if (t >= 1) {
           animationRef.current = null;
-          setZoom(viewportRef.current.zoom);
+          publishZoom(viewportRef.current.zoom);
           publishViewport();
         }
         dirtyRef.current = true;
+      } else {
+        const moved = stepMotion(motionRef.current, viewportRef.current, dt);
+        if (moved) {
+          viewportRef.current = moved;
+          publishZoom(moved.zoom);
+          publishViewport();
+          dirtyRef.current = true;
+        }
       }
 
       // The laser trail fades, so it needs frames while it is alive.
@@ -561,7 +751,7 @@ export function useCanvasController(options: CanvasControllerOptions): CanvasApi
 
     frame = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(frame);
-  }, [options.background, options.gridEnabled, publishViewport]);
+  }, [options.background, options.gridEnabled, publishViewport, publishZoom]);
 
   // -------------------------------------------------------------------------
   // Mutations
@@ -719,6 +909,10 @@ export function useCanvasController(options: CanvasControllerOptions): CanvasApi
     };
 
     const onPointerDown = (event: PointerEvent) => {
+      // Touching the canvas catches it: any glide or wheel easing stops here.
+      stopMotion();
+      panSamplesRef.current = [{ t: performance.now(), ...toScreen(event) }];
+
       if (event.button === 1 || (event.button === 0 && spaceHeldRef.current)) {
         // Middle-drag and space-drag always pan, whatever tool is active.
         interactionRef.current = { kind: 'panning', lastScreen: toScreen(event) };
@@ -886,6 +1080,11 @@ export function useCanvasController(options: CanvasControllerOptions): CanvasApi
       switch (interaction.kind) {
         case 'panning': {
           const screen = toScreen(event);
+          const samples = panSamplesRef.current;
+          samples.push({ t: performance.now(), x: screen.x, y: screen.y });
+          while (samples.length > 2 && samples[samples.length - 1]!.t - samples[0]!.t > GLIDE_SAMPLE_MS) {
+            samples.shift();
+          }
           setViewport(
             pan(
               viewportRef.current,
@@ -1089,6 +1288,14 @@ export function useCanvasController(options: CanvasControllerOptions): CanvasApi
         case 'laser':
           // The trail fades on its own; nothing is committed to the document.
           break;
+
+        case 'panning':
+          // Let go mid-flick and the canvas glides on and settles, instead of
+          // stopping dead under the pointer. A cancelled pointer just stops.
+          if (event.type === 'pointerup') startGlide(motionRef.current, panSamplesRef.current);
+          panSamplesRef.current = [];
+          markDirty();
+          break;
       }
 
       if (interaction.kind !== 'laser') interactionRef.current = { kind: 'idle' };
@@ -1122,12 +1329,42 @@ export function useCanvasController(options: CanvasControllerOptions): CanvasApi
       const rect = canvas.getBoundingClientRect();
       const anchor = { x: event.clientX - rect.left, y: event.clientY - rect.top };
 
+      const motion = motionRef.current;
+      // Scrolling catches a glide, just like touching the canvas does.
+      motion.velocityX = 0;
+      motion.velocityY = 0;
+
+      // Line- and page-based wheels (Firefox) report rows, not pixels.
+      const unit = event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? viewportRef.current.height : 1;
+      const deltaX = event.deltaX * unit;
+      const deltaY = event.deltaY * unit;
+
+      // A mouse wheel moves in coarse notches (about 100px each); a trackpad
+      // streams small deltas that are already smooth. Notches are eased over a
+      // few frames so the canvas glides instead of jumping; trackpad input is
+      // applied directly so it stays glued to the fingers.
+      const notched =
+        event.deltaMode !== 0 ||
+        (Math.abs(deltaY) >= 50 && deltaX === 0) ||
+        (Math.abs(deltaX) >= 50 && deltaY === 0);
+      const ease = notched && !prefersReducedMotion();
+
       // Ctrl/Cmd + wheel is zoom (and is what a trackpad pinch produces);
       // a plain wheel pans, which is what a spatial canvas should do.
       if (event.ctrlKey || event.metaKey) {
-        setViewport(zoomByWheel(viewportRef.current, anchor, event.deltaY));
+        if (ease) {
+          motion.zoomLog += -deltaY * WHEEL_ZOOM_RATE;
+          motion.anchor = anchor;
+          markDirty();
+        } else {
+          setViewport(zoomByWheel(viewportRef.current, anchor, deltaY));
+        }
+      } else if (ease) {
+        motion.panX += -deltaX;
+        motion.panY += -deltaY;
+        markDirty();
       } else {
-        setViewport(pan(viewportRef.current, -event.deltaX, -event.deltaY));
+        setViewport(pan(viewportRef.current, -deltaX, -deltaY));
       }
     };
 
@@ -1525,7 +1762,11 @@ export function useCanvasController(options: CanvasControllerOptions): CanvasApi
     zoomOut: () => animateViewport(zoomOutViewport(viewportRef.current)),
     zoomToFit,
     zoomToSelection,
-    resetZoom: () => animateViewport({ ...viewportRef.current, zoom: 1 }),
+    // About the centre of the screen, so 100% keeps what you are looking at in place.
+    resetZoom: () => {
+      const viewport = viewportRef.current;
+      animateViewport(zoomAt(viewport, { x: viewport.width / 2, y: viewport.height / 2 }, 1));
+    },
     centerOnPoint: (world) => animateViewport(centerOn(viewportRef.current, world)),
 
     deleteSelection,

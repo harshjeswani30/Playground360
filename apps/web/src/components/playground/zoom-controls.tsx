@@ -6,6 +6,7 @@ import {
   MinusIcon,
   PlusIcon,
 } from '@/components/ui/icons';
+import { GridPicker, type CanvasGrid } from './grid-picker';
 
 /**
  * Zoom controls, bottom-right (§8).
@@ -22,16 +23,24 @@ export function ZoomControls({
   onZoomOut,
   onZoomToFit,
   onResetZoom,
+  grid,
+  onGridChange,
 }: {
   zoom: number;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onZoomToFit: () => void;
   onResetZoom: () => void;
+  grid: CanvasGrid;
+  onGridChange: (grid: CanvasGrid) => void;
 }) {
   return (
     <div className="overlay right-3 bottom-3 flex items-center gap-2">
       <div className="toolbar">
+        <GridPicker grid={grid} onChange={onGridChange} />
+
+        <div className="toolbar-divider" />
+
         <Tooltip label="Zoom out">
           <button type="button" className="tool-button" onClick={onZoomOut} aria-label="Zoom out">
             <MinusIcon size={16} />

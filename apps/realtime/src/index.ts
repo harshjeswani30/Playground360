@@ -1,3 +1,5 @@
+// Must stay first: loads `.env` before `@playground/db` builds its client.
+import './load-env.js';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {

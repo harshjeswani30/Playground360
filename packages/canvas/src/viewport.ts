@@ -228,11 +228,24 @@ export function matchRemoteViewport(
  */
 export function lerpViewport(from: ViewportState, to: ViewportState, t: number): ViewportState {
   const clamped = clamp(t, 0, 1);
+  if (clamped === 0) return { x: from.x, y: from.y, zoom: from.zoom, width: to.width, height: to.height };
+  if (clamped === 1) return { ...to };
+
   const zoom = from.zoom * (to.zoom / from.zoom) ** clamped;
 
+  // Interpolate the world point at the centre of the screen, then place the
+  // viewport around it. Lerping x/y (the top-left corner) directly made the
+  // view drift sideways mid-zoom, even when zooming about the centre.
+  const fromCenterX = from.x + from.width / (2 * from.zoom);
+  const fromCenterY = from.y + from.height / (2 * from.zoom);
+  const toCenterX = to.x + to.width / (2 * to.zoom);
+  const toCenterY = to.y + to.height / (2 * to.zoom);
+  const centerX = fromCenterX + (toCenterX - fromCenterX) * clamped;
+  const centerY = fromCenterY + (toCenterY - fromCenterY) * clamped;
+
   return {
-    x: from.x + (to.x - from.x) * clamped,
-    y: from.y + (to.y - from.y) * clamped,
+    x: centerX - to.width / (2 * zoom),
+    y: centerY - to.height / (2 * zoom),
     zoom,
     width: to.width,
     height: to.height,

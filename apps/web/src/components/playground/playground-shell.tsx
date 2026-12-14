@@ -23,6 +23,7 @@ import { CanvasSurface } from './canvas-surface';
 import { Toolbar } from './toolbar';
 import { TopBar, SessionControls, type ToolbarColumns } from './top-bar';
 import { ZoomControls } from './zoom-controls';
+import { useCanvasGrid } from './grid-picker';
 import { PresenceBar } from './presence-bar';
 import { ActivityFeed } from './activity-feed';
 import { MediaRequestPrompt } from './media-request-prompt';
@@ -231,14 +232,16 @@ function PlaygroundRoom({
   const canWrite = can('object:create') || can('object:update');
   const presenter = client?.currentPresenter ?? null;
 
+  const canvasGrid = useCanvasGrid(playground.id, settings);
+
   const canvas = useCanvasController({
     doc,
     client,
     userId: viewer.id,
     canWrite: canWrite && !playground.archived,
-    background: settings.background,
+    background: canvasGrid.background,
     snapEnabled: settings.snapEnabled,
-    gridEnabled: settings.gridEnabled,
+    gridEnabled: canvasGrid.gridEnabled,
     // File cards open their uploaded bytes rather than a window of their own,
     // so they never enter the open-apps list.
     onOpenApp: (object) => {
@@ -1010,6 +1013,8 @@ function PlaygroundRoom({
         onZoomOut={canvas.zoomOut}
         onZoomToFit={canvas.zoomToFit}
         onResetZoom={canvas.resetZoom}
+        grid={canvasGrid.grid}
+        onGridChange={canvasGrid.setGrid}
       />
 
       {settings.activityFeedEnabled ? <ActivityFeed events={activity} /> : null}

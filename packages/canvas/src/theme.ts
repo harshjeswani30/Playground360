@@ -15,6 +15,11 @@ export interface CanvasTheme {
   /** Ruled/grid line colour. Kept very low contrast. */
   rule: string;
   ruleStrong: string;
+  /**
+   * Solid ink for the dot and graph grids. The renderer sets each level's
+   * opacity itself, so levels can fade smoothly as the canvas zooms.
+   */
+  gridInk: string;
   /** Default ink colour. */
   ink: string;
   inkSoft: string;
@@ -38,6 +43,7 @@ export const CREAM_THEME: CanvasTheme = {
   paperEdge: '#efe7d5',
   rule: 'rgba(120, 104, 80, 0.10)',
   ruleStrong: 'rgba(120, 104, 80, 0.18)',
+  gridInk: 'rgb(120, 104, 80)',
   ink: '#2b2724',
   inkSoft: '#6b6259',
   selection: '#3d7fbf',

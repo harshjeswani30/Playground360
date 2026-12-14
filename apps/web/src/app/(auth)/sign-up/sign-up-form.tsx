@@ -1,8 +1,8 @@
 'use client';
 
-import { useActionState } from 'react';
-import Link from 'next/link';
+import { useActionState, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'next/navigation';
+import { passwordSchema } from '@playground/shared/validation';
 import { signUpAction } from '@/lib/actions/auth';
 import {
   AuthFooterLink,
@@ -14,10 +14,80 @@ import {
   SubmitButton,
 } from '../form-parts';
 
+type PasswordErrors = { password?: string; confirmPassword?: string };
+
+/**
+ * Same rules the server's `signUpSchema` applies to the password, run in the
+ * browser so a mistake shows up when the person leaves the field instead of
+ * after a round trip. The server still validates everything on submit.
+ */
+function checkPassword(password: string, email: string): string | undefined {
+  const parsed = passwordSchema.safeParse(password);
+  if (!parsed.success) return parsed.error.issues[0]?.message;
+
+  const emailName = email.split('@')[0]?.trim().toLowerCase();
+  if (emailName && password.toLowerCase().includes(emailName)) {
+    return 'Password must not contain your email name';
+  }
+  return undefined;
+}
+
+function checkConfirm(password: string, confirmPassword: string): string | undefined {
+  return confirmPassword !== '' && password !== confirmPassword ? 'Passwords do not match' : undefined;
+}
+
 export function SignUpForm() {
   const searchParams = useSearchParams();
   const inviteToken = searchParams.get('invite') ?? '';
   const [result, formAction] = useActionState(signUpAction, null);
+
+  // Name and email are controlled so they survive React's automatic form reset
+  // after a failed submit; only the (uncontrolled) password fields are cleared.
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [clientErrors, setClientErrors] = useState<PasswordErrors>({});
+  const formRef = useRef<HTMLFormElement>(null);
+
+  const fieldValue = (field: string) =>
+    (formRef.current?.elements.namedItem(field) as HTMLInputElement | null)?.value ?? '';
+
+  const clearError = (field: keyof PasswordErrors) =>
+    setClientErrors((current) => (current[field] ? { ...current, [field]: undefined } : current));
+
+  const validatePassword = (password: string) => {
+    if (password === '') return; // Leaving an empty field is not a mistake yet.
+    setClientErrors((current) => ({
+      ...current,
+      password: checkPassword(password, email),
+      confirmPassword: checkConfirm(password, fieldValue('confirmPassword')),
+    }));
+  };
+
+  const validateConfirm = (confirmPassword: string) => {
+    setClientErrors((current) => ({
+      ...current,
+      confirmPassword: checkConfirm(fieldValue('password'), confirmPassword),
+    }));
+  };
+
+  // Catch password problems before the round trip, so a mistake the browser
+  // can already see never costs the person their typed passwords.
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    const password = fieldValue('password');
+    const errors: PasswordErrors = {
+      password: checkPassword(password, email),
+      confirmPassword:
+        fieldValue('confirmPassword') === '' ? undefined : checkConfirm(password, fieldValue('confirmPassword')),
+    };
+    if (errors.password || errors.confirmPassword) {
+      event.preventDefault();
+      setClientErrors(errors);
+    }
+  };
+
+  const serverErrors = result?.ok === false ? result.fieldErrors : undefined;
+  const passwordErrors = clientErrors.password ? [clientErrors.password] : serverErrors?.password;
+  const confirmErrors = clientErrors.confirmPassword ? [clientErrors.confirmPassword] : serverErrors?.confirmPassword;
 
   // Sign-up deliberately reports success without confirming whether the
   // address was new, so the page cannot be used to test for existing accounts.
@@ -54,7 +124,7 @@ export function SignUpForm() {
         <GoogleButton redirectTo={inviteToken ? `/invite/${inviteToken}` : '/dashboard'} />
         <Divider label="or" />
 
-        <form action={formAction} className="space-y-4">
+        <form ref={formRef} action={formAction} onSubmit={handleSubmit} className="space-y-4">
           <FormBanner result={result} />
           {inviteToken ? <input type="hidden" name="inviteToken" value={inviteToken} /> : null}
 
@@ -70,6 +140,8 @@ export function SignUpForm() {
               required
               autoFocus
               placeholder="Anita Sharma"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
               aria-invalid={result?.ok === false && result.fieldErrors?.name ? 'true' : undefined}
               className="field"
             />
@@ -87,6 +159,8 @@ export function SignUpForm() {
               autoComplete="email"
               required
               placeholder="you@school.edu"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
               aria-invalid={result?.ok === false && result.fieldErrors?.email ? 'true' : undefined}
               className="field"
             />
@@ -98,14 +172,18 @@ export function SignUpForm() {
             label="Password"
             autoComplete="new-password"
             hint="At least 12 characters. Longer is stronger than complicated."
-            errors={result?.ok === false ? result.fieldErrors?.password : undefined}
+            errors={passwordErrors}
+            onBlur={validatePassword}
+            onInput={() => clearError('password')}
           />
 
           <PasswordField
             name="confirmPassword"
             label="Confirm password"
             autoComplete="new-password"
-            errors={result?.ok === false ? result.fieldErrors?.confirmPassword : undefined}
+            errors={confirmErrors}
+            onBlur={validateConfirm}
+            onInput={() => clearError('confirmPassword')}
           />
 
           <SubmitButton label="Create account" pendingLabel="Creating account…" />

@@ -42,6 +42,8 @@ export function PasswordField({
   errors,
   hint,
   defaultValue,
+  onBlur,
+  onInput,
 }: {
   name: string;
   label: string;
@@ -49,6 +51,10 @@ export function PasswordField({
   errors?: string[];
   hint?: string;
   defaultValue?: string;
+  /** Called with the field's value when focus leaves it. */
+  onBlur?: (value: string) => void;
+  /** Called on every keystroke, e.g. to clear a stale error. */
+  onInput?: () => void;
 }) {
   const [visible, setVisible] = useState(false);
 
@@ -65,6 +71,8 @@ export function PasswordField({
           autoComplete={autoComplete}
           required
           defaultValue={defaultValue}
+          onBlur={onBlur ? (event) => onBlur(event.currentTarget.value) : undefined}
+          onInput={onInput}
           aria-invalid={errors && errors.length > 0 ? 'true' : undefined}
           className="field pr-10"
         />

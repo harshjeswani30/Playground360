@@ -102,7 +102,7 @@ export function render(ctx: CanvasRenderingContext2D, options: RenderOptions): R
   // ---- reset & background ------------------------------------------------
   ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
   ctx.clearRect(0, 0, viewport.width, viewport.height);
-  drawBackground(ctx, viewport, theme, options.background, options.showGrid ?? false);
+  drawBackground(ctx, viewport, theme, options.background, options.showGrid ?? false, pixelRatio);
 
   // ---- world transform ---------------------------------------------------
   ctx.setTransform(
@@ -179,69 +179,197 @@ export function render(ctx: CanvasRenderingContext2D, options: RenderOptions): R
 // Background
 // ---------------------------------------------------------------------------
 
+/** World size of the finest grid cell; also the snap grid's base step. */
+const GRID_BASE = 20;
+
 function drawBackground(
   ctx: CanvasRenderingContext2D,
   viewport: ViewportState,
   theme: CanvasTheme,
   background: CanvasBackground,
   showGrid: boolean,
+  pixelRatio: number,
 ): void {
   ctx.fillStyle = theme.paper;
   ctx.fillRect(0, 0, viewport.width, viewport.height);
 
-  const wantsRules = showGrid || background === 'GRID' || background === 'DOTS' || background === 'RULED';
-  if (!wantsRules) return;
-
-  const spacing = gridSpacing(viewport.zoom);
-  const screenSpacing = spacing * viewport.zoom;
-
-  // Below ~6px the pattern turns into noise; skip it entirely.
-  if (screenSpacing < 6) return;
-
-  const offsetX = -((viewport.x % spacing) * viewport.zoom);
-  const offsetY = -((viewport.y % spacing) * viewport.zoom);
+  const pattern =
+    background === 'DOTS'
+      ? 'dots'
+      : background === 'RULED'
+        ? 'ruled'
+        : background === 'GRID' || showGrid
+          ? 'graph'
+          : null;
+  if (!pattern) return;
 
   ctx.save();
+  // The grid is drawn in device pixels, not CSS pixels. At a fractional
+  // display scale (125%, 150%) a CSS-pixel line falls between device pixels,
+  // so lines came out uneven and shimmered as the canvas moved. Snapping in
+  // device space keeps every line an even hairline and every dot the same shape.
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = theme.gridInk;
+  ctx.strokeStyle = theme.gridInk;
 
-  if (background === 'DOTS') {
-    ctx.fillStyle = theme.ruleStrong;
-    const radius = Math.min(1.5, Math.max(0.5, screenSpacing / 24));
-    for (let x = offsetX; x < viewport.width + screenSpacing; x += screenSpacing) {
-      for (let y = offsetY; y < viewport.height + screenSpacing; y += screenSpacing) {
-        ctx.beginPath();
-        ctx.arc(x, y, radius, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-  } else if (background === 'RULED') {
-    // Horizontal rules only — the notebook feel.
-    ctx.strokeStyle = theme.rule;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let y = offsetY; y < viewport.height + screenSpacing; y += screenSpacing) {
-      const pixel = Math.round(y) + 0.5;
-      ctx.moveTo(0, pixel);
-      ctx.lineTo(viewport.width, pixel);
-    }
-    ctx.stroke();
-  } else {
-    ctx.strokeStyle = theme.rule;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let x = offsetX; x < viewport.width + screenSpacing; x += screenSpacing) {
-      const pixel = Math.round(x) + 0.5;
-      ctx.moveTo(pixel, 0);
-      ctx.lineTo(pixel, viewport.height);
-    }
-    for (let y = offsetY; y < viewport.height + screenSpacing; y += screenSpacing) {
-      const pixel = Math.round(y) + 0.5;
-      ctx.moveTo(0, pixel);
-      ctx.lineTo(viewport.width, pixel);
-    }
-    ctx.stroke();
-  }
+  if (pattern === 'dots') drawDotGrid(ctx, viewport, pixelRatio);
+  else drawLineGrid(ctx, viewport, pixelRatio, pattern === 'ruled');
 
   ctx.restore();
+}
+
+function smoothstep(edge0: number, edge1: number, value: number): number {
+  const t = Math.min(1, Math.max(0, (value - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/** How many times `factor` divides `index`, capped. Zero is divisible by everything. */
+function divisibility(index: number, factor: number, cap: number): number {
+  if (index === 0) return cap;
+  let value = Math.abs(index);
+  let count = 0;
+  while (count < cap && value % factor === 0) {
+    value /= factor;
+    count += 1;
+  }
+  return count;
+}
+
+// ---- dots -------------------------------------------------------------------
+
+/** On-screen gap (CSS px) at which the finest dot level starts to appear… */
+const DOT_FADE_FROM = 12;
+/** …and at which it is fully drawn. */
+const DOT_FADE_TO = 24;
+const DOT_RADIUS = 1.1;
+const DOT_ALPHA = 0.38;
+
+/**
+ * Dot grid on a ×2 hierarchy: 20, 40, 80… world units, the same steps the snap
+ * grid uses, so snapped objects land on dots. While zooming in, the next finer
+ * level fades and grows in between the existing dots rather than the whole
+ * pattern jumping to double density at a threshold.
+ */
+function drawDotGrid(ctx: CanvasRenderingContext2D, viewport: ViewportState, ratio: number): void {
+  const { zoom } = viewport;
+
+  // The finest level at least DOT_FADE_FROM apart on screen; its gap is in
+  // [DOT_FADE_FROM, 2 × DOT_FADE_FROM).
+  const level = Math.ceil(Math.log2(DOT_FADE_FROM / (GRID_BASE * zoom)));
+  const spacing = GRID_BASE * 2 ** level;
+  const fade = smoothstep(DOT_FADE_FROM, DOT_FADE_TO, spacing * zoom);
+  const drawFine = fade > 0.02;
+
+  const coarseRadius = DOT_RADIUS * ratio;
+  const fineRadius = coarseRadius * (0.5 + 0.5 * fade);
+
+  const startI = Math.floor(viewport.x / spacing);
+  const endI = Math.ceil((viewport.x + viewport.width / zoom) / spacing);
+  const startJ = Math.floor(viewport.y / spacing);
+  const endJ = Math.ceil((viewport.y + viewport.height / zoom) / spacing);
+
+  const coarse = new Path2D();
+  const fine = new Path2D();
+
+  for (let i = startI; i <= endI; i += 1) {
+    const x = Math.round((i * spacing - viewport.x) * zoom * ratio);
+    const evenColumn = i % 2 === 0;
+
+    for (let j = startJ; j <= endJ; j += 1) {
+      const onCoarse = evenColumn && j % 2 === 0;
+      if (!onCoarse && !drawFine) continue;
+
+      const y = Math.round((j * spacing - viewport.y) * zoom * ratio);
+      const path = onCoarse ? coarse : fine;
+      const radius = onCoarse ? coarseRadius : fineRadius;
+      path.moveTo(x + radius, y);
+      path.arc(x, y, radius, 0, Math.PI * 2);
+    }
+  }
+
+  ctx.globalAlpha = DOT_ALPHA;
+  ctx.fill(coarse);
+  if (drawFine) {
+    ctx.globalAlpha = DOT_ALPHA * fade;
+    ctx.fill(fine);
+  }
+}
+
+// ---- lines ------------------------------------------------------------------
+
+/** On-screen gap (CSS px) at which the finest rule level starts to appear… */
+const LINE_FADE_FROM = 7;
+/** …and at which it is fully drawn. */
+const LINE_FADE_TO = 20;
+const LINE_MINOR_ALPHA = 0.11;
+const LINE_MAJOR_ALPHA = 0.22;
+/** A level reads as "major" as its gap grows from here… */
+const LINE_MAJOR_FROM = 25;
+/** …to here. */
+const LINE_MAJOR_TO = 110;
+const LINE_LEVELS = 4;
+
+function lineAlpha(gap: number, ruled: boolean): number {
+  const visible = smoothstep(LINE_FADE_FROM, LINE_FADE_TO, gap);
+  // Notebook rules are all one weight; only graph paper has majors.
+  if (ruled) return visible * LINE_MAJOR_ALPHA * 0.7;
+  const emphasis = smoothstep(LINE_MAJOR_FROM, LINE_MAJOR_TO, gap);
+  return visible * (LINE_MINOR_ALPHA + (LINE_MAJOR_ALPHA - LINE_MINOR_ALPHA) * emphasis);
+}
+
+/**
+ * Graph paper on a ×5 hierarchy: 20-unit squares, a stronger rule every 5,
+ * stronger again every 25. Each rule's weight follows how far apart its level
+ * sits on screen, so zooming out hands the major role smoothly to the next
+ * level up instead of the pattern switching at a threshold.
+ */
+function drawLineGrid(
+  ctx: CanvasRenderingContext2D,
+  viewport: ViewportState,
+  ratio: number,
+  ruled: boolean,
+): void {
+  const { zoom } = viewport;
+
+  const level = Math.ceil(Math.log(LINE_FADE_FROM / (GRID_BASE * zoom)) / Math.log(5));
+  const spacing = GRID_BASE * 5 ** level;
+  const gap = spacing * zoom;
+
+  // One device pixel on ordinary screens, one CSS pixel on high-density ones.
+  const lineWidth = Math.max(1, Math.round(ratio * 0.8));
+  const offset = lineWidth % 2 === 1 ? 0.5 : 0;
+  const deviceWidth = viewport.width * ratio;
+  const deviceHeight = viewport.height * ratio;
+
+  // Each rule is drawn once, in the path of the coarsest level it belongs to.
+  const paths = Array.from({ length: LINE_LEVELS }, () => new Path2D());
+
+  const addRules = (origin: number, extent: number, vertical: boolean) => {
+    const start = Math.floor(origin / spacing);
+    const end = Math.ceil((origin + extent / zoom) / spacing);
+    for (let i = start; i <= end; i += 1) {
+      const pixel = Math.round((i * spacing - origin) * zoom * ratio) + offset;
+      const path = paths[divisibility(i, 5, LINE_LEVELS - 1)]!;
+      if (vertical) {
+        path.moveTo(pixel, 0);
+        path.lineTo(pixel, deviceHeight);
+      } else {
+        path.moveTo(0, pixel);
+        path.lineTo(deviceWidth, pixel);
+      }
+    }
+  };
+
+  if (!ruled) addRules(viewport.x, viewport.width, true);
+  addRules(viewport.y, viewport.height, false);
+
+  ctx.lineWidth = lineWidth;
+  paths.forEach((path, index) => {
+    const alpha = lineAlpha(gap * 5 ** index, ruled);
+    if (alpha < 0.004) return;
+    ctx.globalAlpha = alpha;
+    ctx.stroke(path);
+  });
 }
 
 // ---------------------------------------------------------------------------
