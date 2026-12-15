@@ -217,6 +217,41 @@ export interface CanvasApi {
   /** Places a plain object at a world point — the empty-canvas context menu. */
   createObjectAt: (type: CanvasObjectType, world: Point) => string;
   viewport: () => ViewportState;
+
+  /**
+   * Top-level frames, in reading order — the "spaces" of the v2 switcher.
+   * Only changes identity when a frame is added, removed, renamed or moved.
+   */
+  frames: FrameSummary[];
+  /** Live, non-deleted objects (a snapshot; cheap, not React state). */
+  getObjects: () => CanvasObject[];
+  /**
+   * Glides the camera to a world rect. Long hops zoom out a little mid-flight
+   * so the move reads as travel rather than a jump.
+   */
+  flyToRect: (rect: Rect, options?: { padding?: number; maxZoom?: number }) => void;
+  /**
+   * Places an AI draft: one frame holding a grid of sticky notes, in free
+   * space near the middle of the view, as a single undo step. Returns the
+   * frame id, or null when the viewer cannot write.
+   */
+  insertDraft: (draft: CanvasDraft) => string | null;
+}
+
+/** A top-level frame as the spaces switcher needs it. */
+export interface FrameSummary {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** What the AI drafting action hands back for the canvas to place. */
+export interface CanvasDraft {
+  title: string;
+  notes: { text: string; tone: string }[];
 }
 
 /**
@@ -259,9 +294,15 @@ export function useCanvasController(options: CanvasControllerOptions): CanvasApi
   const dirtyRef = useRef(true);
   const historyRef = useRef<CanvasHistory | null>(null);
   const followingRef = useRef(false);
-  const animationRef = useRef<{ from: ViewportState; to: ViewportState; start: number } | null>(
-    null,
-  );
+  const animationRef = useRef<{
+    from: ViewportState;
+    to: ViewportState;
+    start: number;
+    /** Milliseconds; plain zoom/fit moves use the short default. */
+    duration?: number;
+    /** How far (in log-zoom) a long flight pulls back at its midpoint. */
+    bump?: number;
+  } | null>(null);
   const imagesRef = useRef<Map<string, CanvasImageSource>>(new Map());
   const peersRef = useRef<PresenceUser[]>([]);
   const spaceHeldRef = useRef(false);
@@ -280,6 +321,8 @@ export function useCanvasController(options: CanvasControllerOptions): CanvasApi
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [isFollowing, setIsFollowing] = useState(false);
+  const [frames, setFrames] = useState<FrameSummary[]>([]);
+  const framesKeyRef = useRef('');
 
   const toolRef = useRef(tool);
   const styleRef = useRef(style);
@@ -333,7 +376,31 @@ export function useCanvasController(options: CanvasControllerOptions): CanvasApi
     indexRef.current = buildIndex(objectsRef.current);
     markDirty();
     loadImages();
+
+    // Frames feed the spaces switcher. Rebuilt on every change but only pushed
+    // into React when something the switcher shows actually changed.
+    const next = topLevelFrames(objectsRef.current);
+    const key = next
+      .map((frame) => `${frame.id}|${frame.name}|${frame.x}|${frame.y}|${frame.width}|${frame.height}`)
+      .join(';');
+    if (key !== framesKeyRef.current) {
+      framesKeyRef.current = key;
+      setFrames(next);
+    }
   }, [doc, markDirty, loadImages]);
+
+  // Web fonts arrive after the first paint; redraw once they do so canvas
+  // text is not left in the fallback face until the next edit.
+  useEffect(() => {
+    if (typeof document === 'undefined' || !document.fonts) return;
+    let cancelled = false;
+    void document.fonts.ready.then(() => {
+      if (!cancelled) markDirty();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [markDirty]);
 
   useEffect(() => {
     historyRef.current = createCanvasHistory(doc, { captureTimeout: 400 });
@@ -494,8 +561,24 @@ export function useCanvasController(options: CanvasControllerOptions): CanvasApi
       const animation = animationRef.current;
       if (animation) {
         const elapsed = performance.now() - animation.start;
-        const t = Math.min(1, elapsed / 260);
-        viewportRef.current = lerpViewport(animation.from, animation.to, easeOutCubic(t));
+        const t = Math.min(1, elapsed / (animation.duration ?? 260));
+        if (animation.bump) {
+          // A flight: ease in and out, and pull back mid-way around the
+          // centre of the interpolated view.
+          const eased = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
+          const base = lerpViewport(animation.from, animation.to, eased);
+          const zoom = base.zoom * Math.exp(-animation.bump * Math.sin(Math.PI * eased));
+          const centreX = base.x + base.width / (2 * base.zoom);
+          const centreY = base.y + base.height / (2 * base.zoom);
+          viewportRef.current = {
+            ...base,
+            zoom,
+            x: centreX - base.width / (2 * zoom),
+            y: centreY - base.height / (2 * zoom),
+          };
+        } else {
+          viewportRef.current = lerpViewport(animation.from, animation.to, easeOutCubic(t));
+        }
         if (t >= 1) {
           animationRef.current = null;
           setZoom(viewportRef.current.zoom);
@@ -1902,7 +1985,170 @@ export function useCanvasController(options: CanvasControllerOptions): CanvasApi
     },
 
     viewport: () => viewportRef.current,
+
+    frames,
+    getObjects: () => objectsRef.current.filter((object) => !object.deleted),
+
+    flyToRect: (rect, options) => {
+      const from = viewportRef.current;
+      const to = fitRect(from, rect, {
+        padding: options?.padding ?? 96,
+        maxZoom: options?.maxZoom ?? 1.15,
+      });
+
+      if (prefersReducedMotion()) {
+        setViewport(to);
+        return;
+      }
+
+      // Distance between the two view centres, measured in "screens" at the
+      // wider of the two zooms: the further the hop, the more it pulls back.
+      const fromCentre = {
+        x: from.x + from.width / (2 * from.zoom),
+        y: from.y + from.height / (2 * from.zoom),
+      };
+      const toCentre = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      const screens =
+        Math.hypot(toCentre.x - fromCentre.x, toCentre.y - fromCentre.y) /
+        (Math.max(1, from.width) / Math.min(from.zoom, to.zoom));
+      const bump = screens > 0.6 ? Math.min(1.1, Math.log(1 + screens) * 0.55) : 0;
+
+      animationRef.current = {
+        from: { ...from },
+        to,
+        start: performance.now(),
+        duration: bump > 0 ? 620 + 420 * Math.min(1, bump) : 420,
+        bump,
+      };
+      markDirty();
+    },
+
+    insertDraft: (draft) => {
+      if (!canWrite || draft.notes.length === 0) return null;
+
+      const noteSize = TOOL_DEFAULT_SIZE.sticky ?? { width: 220, height: 180 };
+      const columns = Math.min(3, draft.notes.length);
+      const rows = Math.ceil(draft.notes.length / columns);
+      const gap = 24;
+      const pad = 40;
+      const width = pad * 2 + columns * noteSize.width + (columns - 1) * gap;
+      const height = pad * 2 + rows * noteSize.height + (rows - 1) * gap;
+
+      const centre = screenToWorld(viewportRef.current, {
+        x: viewportRef.current.width / 2,
+        y: viewportRef.current.height / 2,
+      });
+      const spot = findFreeSpot(objectsRef.current, centre, width, height);
+      const frameId = createId('object');
+
+      withHistory(() => {
+        canvasDoc.createObject(
+          doc,
+          {
+            id: frameId,
+            type: 'frame',
+            x: spot.x,
+            y: spot.y,
+            width,
+            height,
+            userId,
+            style: { ...DEFAULT_STYLE, ...((TOOL_STYLE_DEFAULTS.frame ?? {}) as object) },
+            data: { name: draft.title.slice(0, 80) || 'AI draft', clipContent: true },
+          },
+          'local',
+        );
+
+        draft.notes.forEach((note, index) => {
+          const column = index % columns;
+          const row = Math.floor(index / columns);
+          canvasDoc.createObject(
+            doc,
+            {
+              id: createId('object'),
+              type: 'sticky',
+              x: spot.x + pad + column * (noteSize.width + gap),
+              y: spot.y + pad + row * (noteSize.height + gap),
+              width: noteSize.width,
+              height: noteSize.height,
+              userId,
+              frameId,
+              style: { ...DEFAULT_STYLE, ...((TOOL_STYLE_DEFAULTS.sticky ?? {}) as object) },
+              data: { text: note.text.slice(0, 400), tone: note.tone },
+            },
+            'local',
+          );
+        });
+      });
+
+      commitSelection([frameId]);
+      return frameId;
+    },
   };
+}
+
+/** Top-level, visible frames ordered by slide index, then left-to-right. */
+function topLevelFrames(objects: readonly CanvasObject[]): FrameSummary[] {
+  return objects
+    .filter(
+      (object) => object.type === 'frame' && !object.deleted && !object.hidden && !object.frameId,
+    )
+    .map((object) => {
+      const frame = object as CanvasObject & { name?: string; slideIndex?: number | null };
+      return {
+        id: frame.id,
+        name: frame.name?.trim() || 'Untitled frame',
+        x: frame.x,
+        y: frame.y,
+        width: frame.width,
+        height: frame.height,
+        order: typeof frame.slideIndex === 'number' ? frame.slideIndex : Number.POSITIVE_INFINITY,
+      };
+    })
+    .sort((a, b) => a.order - b.order || a.x - b.x || a.y - b.y)
+    .map(({ order: _order, ...frame }) => frame);
+}
+
+/**
+ * Finds room for a new block near a point: tries the point itself, then rings
+ * of candidates around it, and returns the first spot that clears every
+ * visible object by a margin. Falls back to the point when nothing is free.
+ */
+function findFreeSpot(
+  objects: readonly CanvasObject[],
+  centre: Point,
+  width: number,
+  height: number,
+): Point {
+  const margin = 48;
+  const solid = objects.filter((object) => !object.deleted && !object.hidden);
+  const collides = (x: number, y: number) =>
+    solid.some(
+      (object) =>
+        x < object.x + object.width + margin &&
+        x + width + margin > object.x &&
+        y < object.y + object.height + margin &&
+        y + height + margin > object.y,
+    );
+
+  const step = Math.max(width, height) * 0.6;
+  for (let ring = 0; ring < 10; ring += 1) {
+    const count = ring === 0 ? 1 : ring * 8;
+    for (let index = 0; index < count; index += 1) {
+      const angle = (index / count) * Math.PI * 2;
+      const x = Math.round(centre.x - width / 2 + Math.cos(angle) * ring * step);
+      const y = Math.round(centre.y - height / 2 + Math.sin(angle) * ring * step);
+      if (!collides(x, y)) return { x, y };
+    }
+  }
+  return { x: Math.round(centre.x - width / 2), y: Math.round(centre.y - height / 2) };
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -2133,7 +2379,7 @@ function drawPeerCursors(
     context.stroke();
 
     // Name label.
-    context.font = '500 11px Inter, system-ui, sans-serif';
+    context.font = '500 11px Figtree, system-ui, sans-serif';
     const label = peer.name;
     const width = context.measureText(label).width;
 

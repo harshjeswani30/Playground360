@@ -30,15 +30,15 @@ export function ZoomControls({
   onResetZoom: () => void;
 }) {
   return (
-    <div className="overlay right-3 bottom-3 flex items-center gap-2">
+    <div className="overlay right-3 bottom-4 flex items-center gap-2 max-[1180px]:bottom-[100px] max-[760px]:hidden">
       <div className="toolbar">
-        <Tooltip label="Zoom out">
+        <Tooltip label="Zoom out" side="top">
           <button type="button" className="tool-button" onClick={onZoomOut} aria-label="Zoom out">
             <MinusIcon size={16} />
           </button>
         </Tooltip>
 
-        <Tooltip label="Reset to 100%">
+        <Tooltip label="Reset to 100%" side="top">
           <button
             type="button"
             onClick={onResetZoom}
@@ -49,7 +49,7 @@ export function ZoomControls({
           </button>
         </Tooltip>
 
-        <Tooltip label="Zoom in">
+        <Tooltip label="Zoom in" side="top">
           <button type="button" className="tool-button" onClick={onZoomIn} aria-label="Zoom in">
             <PlusIcon size={16} />
           </button>
@@ -57,7 +57,7 @@ export function ZoomControls({
 
         <div className="toolbar-divider" />
 
-        <Tooltip label="Zoom to fit" shortcut="⇧1">
+        <Tooltip label="Zoom to fit" shortcut="⇧1" side="top">
           <button type="button" className="tool-button" onClick={onZoomToFit} aria-label="Zoom to fit">
             <FitIcon size={16} />
           </button>

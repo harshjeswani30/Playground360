@@ -9,8 +9,8 @@ import {
   AnimationIcon,
   ArrowIcon,
   BlockArrowIcon,
-  ChatIcon,
   CircleIcon,
+  CloseIcon,
   CodeIcon,
   CommentIcon,
   CursorIcon,
@@ -31,6 +31,7 @@ import {
   MusicIcon,
   PenIcon,
   PencilIcon,
+  PlusIcon,
   SheetIcon,
   SlidesIcon,
   SquareIcon,
@@ -45,7 +46,6 @@ import {
   type IconProps,
 } from '@/components/ui/icons';
 import { TemplatesMarketplace } from './templates-marketplace';
-import type { ToolbarColumns } from './top-bar';
 
 /**
  * The tool palette (§9), rebuilt around *sections* that open subsections —
@@ -127,8 +127,6 @@ export interface ToolbarProps {
   onQuickCreate?: (kind: QuickCreateKind, template?: string) => void;
   /** Opens the attach-a-link dialog, used by the Integrations button. */
   onAttachLink?: () => void;
-  /** Opens the room chat panel — the palette's first section. */
-  onOpenChat?: () => void;
   /** Applies an entrance animation to every selected object. */
   onApplyAnimation?: (
     preset: 'none' | 'fade' | 'rise' | 'grow' | 'pop',
@@ -140,13 +138,13 @@ export interface ToolbarProps {
     durationMs: number;
     delayMs: number;
   } | null;
-  /** CanUndo/Redo, surfaced on the history chip under the palette. */
-  canUndo: boolean;
-  canRedo: boolean;
-  onUndo: () => void;
-  onRedo: () => void;
-  /** Which columns are shown — ticked from the Commands dropdown. */
-  visibleColumns: ToolbarColumns;
+  /**
+   * Ask AI. Resolves true when the draft landed on the canvas, so the dock can
+   * fold its prompt back into the tools. Omitted when AI drafting is off.
+   */
+  onAskAi?: (prompt: string) => Promise<boolean>;
+  /** Suggestion chips shown above the prompt, tuned to the current space. */
+  aiSuggestions?: string[];
 }
 
 const QUICK_CREATE_TOOLS = new Set<ToolId>(['document', 'spreadsheet', 'presentation', 'code']);
@@ -196,9 +194,14 @@ function FlyoutMenu({
     const menuWidth = menu.offsetWidth;
     const menuHeight = menu.offsetHeight;
 
-    let left = rect.right + 8;
-    if (left + menuWidth > window.innerWidth - margin) left = rect.left - menuWidth - 8;
-    const top = Math.max(margin, Math.min(rect.top, window.innerHeight - menuHeight - margin));
+    // Dock flyouts open upward, centred on their button; if there is no room
+    // above (a very short window) they drop below instead.
+    const left = Math.max(
+      margin,
+      Math.min(rect.left + rect.width / 2 - menuWidth / 2, window.innerWidth - menuWidth - margin),
+    );
+    let top = rect.top - menuHeight - 20;
+    if (top < margin) top = Math.min(rect.bottom + 12, window.innerHeight - menuHeight - margin);
 
     setPos((current) =>
       current && current.top === top && current.left === left ? current : { top, left },
@@ -239,7 +242,7 @@ function FlyoutMenu({
         left: pos?.left ?? 0,
         visibility: pos ? 'visible' : 'hidden',
       }}
-      className={`panel-chrome animate-in fixed z-[60] max-h-[min(32rem,calc(100dvh-1.5rem))] overflow-y-auto p-1.5 chrome-scroll ${width}`}
+      className={`panel-chrome animate-in fixed z-[60] max-h-[min(32rem,calc(100dvh-7rem))] overflow-y-auto p-2 chrome-scroll ${width}`}
     >
       {children}
     </div>,
@@ -307,17 +310,22 @@ export function Toolbar({
   onStickyToneChange,
   onQuickCreate,
   onAttachLink,
-  onOpenChat,
   onApplyAnimation,
   selectionAnimation,
-  canUndo,
-  canRedo,
-  onUndo,
-  onRedo,
-  visibleColumns,
+  onAskAi,
+  aiSuggestions,
 }: ToolbarProps) {
   const [openSection, setOpenSection] = useState<string | null>(null);
   const [marketplaceOpen, setMarketplaceOpen] = useState(false);
+  const [mode, setMode] = useState<'tools' | 'ai'>('tools');
+  const [prompt, setPrompt] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [dockWidth, setDockWidth] = useState<number | null>(null);
+
+  const faceRef = useRef<HTMLDivElement>(null);
+  const indicatorRef = useRef<HTMLSpanElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
   const closeFlyout = () => setOpenSection(null);
   const toggleSection = (id: string) => setOpenSection((current) => (current === id ? null : id));
 
@@ -326,51 +334,42 @@ export function Toolbar({
     return !capability || can(capability as Capability);
   };
 
-  /** The currently active top-level section, so its button reads as pressed. */
-  const activeSection =
-    tool === 'hand'
+  /** Which dock button the active tool belongs to; drives the sliding indicator. */
+  const activeKey =
+    tool === 'select'
       ? 'select'
-      : tool === 'text'
-        ? 'text'
-        : tool === 'sticky'
-          ? 'sticky'
-          : tool === 'pen' ||
-              tool === 'pencil' ||
-              tool === 'highlighter' ||
-              tool === 'eraser' ||
-              tool === 'laser'
-            ? 'draw'
-            : tool === 'line' ||
-                tool === 'arrow' ||
-                tool === 'rectangle' ||
-                tool === 'rounded-rectangle' ||
-                tool === 'ellipse' ||
-                tool === 'polygon' ||
-                tool === 'star' ||
-                tool === 'connector'
-              ? 'shapes'
-              : null;
+      : tool === 'hand'
+        ? 'hand'
+        : tool === 'text'
+          ? 'text'
+          : tool === 'sticky'
+            ? 'sticky'
+            : tool === 'pen' ||
+                tool === 'pencil' ||
+                tool === 'highlighter' ||
+                tool === 'eraser' ||
+                tool === 'laser'
+              ? 'draw'
+              : tool === 'line' ||
+                  tool === 'arrow' ||
+                  tool === 'rectangle' ||
+                  tool === 'rounded-rectangle' ||
+                  tool === 'ellipse' ||
+                  tool === 'polygon' ||
+                  tool === 'star' ||
+                  tool === 'connector'
+                ? 'shapes'
+                : tool === 'frame' || tool === 'table'
+                  ? 'insert'
+                  : null;
+
+  // The highlight follows an open flyout, then returns to the active tool, so
+  // exactly one button is ever drawn as "on".
+  const litKey = openSection ?? activeKey;
 
   const pickTool = (id: ToolId) => {
     closeFlyout();
     onToolChange(id);
-  };
-
-  /** A subsection row for a real placement/draw tool. */
-  const toolRow = (id: ToolId) => {
-    const Icon = iconFor(id);
-    const definition = TOOLS[id];
-    const label = UPLOAD_TOOLS.has(id) ? `Add ${definition.label.toLowerCase()}` : definition.label;
-    return (
-      <FlyoutRow
-        key={id}
-        icon={<Icon size={16} />}
-        label={label}
-        shortcut={definition.shortcut.toUpperCase()}
-        active={tool === id}
-        onClick={() => pickTool(id)}
-      />
-    );
   };
 
   // Sections whose subsection hides tools this role cannot use collapse into
@@ -382,270 +381,466 @@ export function Toolbar({
     visible,
   );
   const styleEnabled = visible('text') || visible('rectangle');
+  const insertTiles = buildInsertTiles({
+    visible,
+    pickTool,
+    onQuickCreate,
+    onAttachLink,
+    openTemplates: () => {
+      closeFlyout();
+      setMarketplaceOpen(true);
+    },
+    closeFlyout,
+  });
+
+  // Slide the indicator under the active tool. Measured after every commit:
+  // buttons appear and disappear with capabilities and selection.
+  useLayoutEffect(() => {
+    const indicator = indicatorRef.current;
+    if (!indicator) return;
+    const target =
+      mode === 'tools' && litKey
+        ? faceRef.current?.querySelector<HTMLElement>(`[data-dock-key="${litKey}"]`)
+        : null;
+    if (!target) {
+      indicator.style.opacity = '0';
+      return;
+    }
+    indicator.style.opacity = '1';
+    indicator.style.width = `${target.offsetWidth}px`;
+    indicator.style.transform = `translateX(${target.offsetLeft}px)`;
+  });
+
+  // The dock morphs between its tools and the AI prompt by animating to the
+  // measured width of whichever face is showing.
+  useLayoutEffect(() => {
+    const measure = () => {
+      const face = faceRef.current;
+      if (!face) return;
+      setDockWidth(Math.min(face.scrollWidth + 12, window.innerWidth - 34));
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [mode, selectionCount, styleEnabled, shapesItems.length, drawItems.length, insertTiles.length]);
+
+  const openAi = () => {
+    closeFlyout();
+    setMode('ai');
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
+  // "/" opens Ask AI from anywhere on the canvas, unless the user is typing.
+  const openAiRef = useRef(openAi);
+  openAiRef.current = openAi;
+  useEffect(() => {
+    if (!onAskAi) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      openAiRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onAskAi]);
+
+  const closeAi = () => {
+    if (busy) return;
+    setMode('tools');
+  };
+
+  const submitPrompt = async (text: string) => {
+    const value = text.trim();
+    if (!onAskAi || value.length < 2 || busy) return;
+    setBusy(true);
+    const landed = await onAskAi(value).catch(() => false);
+    setBusy(false);
+    if (landed) {
+      setPrompt('');
+      setMode('tools');
+    }
+  };
 
   return (
-    <div className="overlay top-1/2 left-3 flex -translate-y-1/2 items-start gap-1.5">
-      {/* ---- column 1: the eight sections, history chip detached below ---- */}
-      {visibleColumns.tools ? (
-        <div className="flex flex-col items-center gap-2">
-          <div className="toolbar toolbar-sections">
-            {/* 1 — AI chat */}
-            <SectionButton
-              id="ai"
-              label="AI chat"
-              open={openSection === 'ai'}
-              active={openSection === 'ai'}
-              onToggle={() => {
-                closeFlyout();
-                onOpenChat?.();
+    <div className="overlay bottom-4 left-1/2 -translate-x-1/2">
+      {/* Suggestion chips float above the prompt while it is open. */}
+      {mode === 'ai' && aiSuggestions && aiSuggestions.length > 0 ? (
+        <div className="animate-in absolute bottom-[calc(100%+12px)] left-1/2 flex w-[min(640px,calc(100vw-24px))] -translate-x-1/2 flex-wrap justify-center gap-2">
+          {aiSuggestions.map((suggestion) => (
+            <button
+              key={suggestion}
+              type="button"
+              className="glass ai-chip hover:bg-white"
+              disabled={busy}
+              onClick={() => {
+                setPrompt(suggestion);
+                void submitPrompt(suggestion);
               }}
-              icon={<SparkleGlyph />}
-            />
-
-            {/* 2 — Select / Hand toggle: click for select, click again for hand. */}
-            <SectionButton
-              id="select"
-              label={tool === 'hand' ? 'Pan (click to select)' : 'Select (click to pan)'}
-              open={false}
-              active={activeSection === 'select'}
-              onToggle={() => onToolChange(tool === 'hand' ? 'select' : 'hand')}
-              icon={tool === 'hand' ? <HandIcon size={18} /> : <CursorIcon size={18} />}
-            />
-
-            {/* 3 — Format: style + animation subsection. */}
-            <SectionButton
-              id="format"
-              label="Format"
-              open={openSection === 'format'}
-              active={openSection === 'format'}
-              onToggle={() => toggleSection('format')}
-              icon={<FormatGlyph />}
             >
-              {openSection === 'format' ? (
-                <FlyoutMenu open onClose={closeFlyout} width="w-56">
-                  {styleEnabled ? <StylePanel style={style} onChange={onStyleChange} /> : null}
-                  <FlyoutRule />
-                  <AnimateSection
-                    disabled={selectionCount === 0}
-                    selectionAnimation={selectionAnimation ?? null}
-                    onApply={(preset, durationMs, delayMs) => {
-                      onApplyAnimation?.(preset, durationMs, delayMs);
-                      closeFlyout();
-                    }}
-                  />
-                </FlyoutMenu>
-              ) : null}
-            </SectionButton>
-
-            {/* 4 — Templates: the marketplace overlay. */}
-            <SectionButton
-              id="templates"
-              label="Templates"
-              open={false}
-              active={marketplaceOpen}
-              onToggle={() => {
-                closeFlyout();
-                setMarketplaceOpen(true);
-              }}
-              icon={<FrameIcon size={18} />}
-            />
-
-            {/* 5 — Sticky note: colour grid subsection. */}
-            {visible('sticky') ? (
-              <SectionButton
-                id="sticky"
-                label="Sticky note"
-                open={openSection === 'sticky'}
-                active={activeSection === 'sticky' || openSection === 'sticky'}
-                onToggle={() => toggleSection('sticky')}
-                icon={<StickyIcon size={18} />}
-              >
-                {openSection === 'sticky' ? (
-                  <FlyoutMenu open onClose={closeFlyout} width="w-56">
-                    <div className="grid grid-cols-2 gap-2 p-1.5">
-                      {[...STICKY_SWATCHES, ...STICKY_NEUTRALS].map((swatch) => (
-                        <button
-                          key={swatch.tone}
-                          type="button"
-                          className={cx(
-                            'h-14 rounded-md border-2 transition-transform',
-                            stickyTone === swatch.tone
-                              ? 'scale-[1.03] border-[var(--color-accent)] ring-2 ring-[var(--color-accent)]/30'
-                              : 'border-black/10 hover:scale-[1.02]',
-                          )}
-                          style={{ backgroundColor: swatch.fill }}
-                          aria-label={`Sticky ${swatch.tone}`}
-                          aria-pressed={stickyTone === swatch.tone}
-                          onClick={() => {
-                            onStickyToneChange(swatch.tone);
-                            pickTool('sticky');
-                          }}
-                        />
-                      ))}
-                    </div>
-                    <div className="p-1.5">
-                      <button
-                        type="button"
-                        className="btn btn-secondary w-full justify-center"
-                        onClick={() => {
-                          onStickyToneChange('sand');
-                          pickTool('sticky');
-                        }}
-                      >
-                        <StickyIcon size={14} /> Place sticky note
-                      </button>
-                    </div>
-                  </FlyoutMenu>
-                ) : null}
-              </SectionButton>
-            ) : null}
-
-            {/* 6 — Text: acts immediately, no subsection. */}
-            {visible('text') ? (
-              <SectionButton
-                id="text"
-                label="Text"
-                open={false}
-                active={activeSection === 'text'}
-                onToggle={() => pickTool('text')}
-                icon={<TextIcon size={18} />}
-              />
-            ) : null}
-
-            {/* 7 — Shapes & lines. */}
-            {shapesItems.length > 0 ? (
-              <SectionButton
-                id="shapes"
-                label="Shapes & lines"
-                open={openSection === 'shapes'}
-                active={activeSection === 'shapes' || openSection === 'shapes'}
-                onToggle={() => toggleSection('shapes')}
-                icon={<ShapesGlyph />}
-              >
-                {openSection === 'shapes' ? (
-                  <FlyoutMenu open onClose={closeFlyout} width="w-56">
-                    {shapesItems.map((id) => {
-                      const Icon = iconFor(id);
-                      const shapeIcon =
-                        id === 'connector' ? (
-                          <ElbowArrowIcon size={16} />
-                        ) : id === 'polygon' ? (
-                          <DiamondIcon size={16} />
-                        ) : (
-                          <Icon size={16} />
-                        );
-                      return (
-                        <FlyoutRow
-                          key={id}
-                          icon={shapeIcon}
-                          label={
-                            id === 'connector'
-                              ? 'Elbow arrow'
-                              : id === 'polygon'
-                                ? 'Rhombus'
-                                : TOOLS[id].label
-                          }
-                          shortcut={TOOLS[id].shortcut.toUpperCase()}
-                          active={tool === id}
-                          onClick={() => pickTool(id)}
-                        />
-                      );
-                    })}
-                  </FlyoutMenu>
-                ) : null}
-              </SectionButton>
-            ) : null}
-
-            {/* 8 — Freehand drawing. */}
-            {drawItems.length > 0 ? (
-              <SectionButton
-                id="draw"
-                label="Draw"
-                open={openSection === 'draw'}
-                active={activeSection === 'draw' || openSection === 'draw'}
-                onToggle={() => toggleSection('draw')}
-                icon={<PenIcon size={18} />}
-              >
-                {openSection === 'draw' ? (
-                  <FlyoutMenu open onClose={closeFlyout} width="w-52">
-                    {drawItems.map((id) => {
-                      const Icon = iconFor(id);
-                      return (
-                        <FlyoutRow
-                          key={id}
-                          icon={<Icon size={16} />}
-                          label={TOOLS[id].label}
-                          shortcut={TOOLS[id].shortcut.toUpperCase()}
-                          active={tool === id}
-                          onClick={() => pickTool(id)}
-                        />
-                      );
-                    })}
-                    <FlyoutRule />
-                    {/* Ink chips: the colours the pen tools default to. */}
-                    <div className="flex items-center justify-center gap-2 py-1.5">
-                      {[style.stroke, ...INK_PALETTE.slice(0, 2)].map((color, index) => (
-                        <button
-                          key={`${color}-${index}`}
-                          type="button"
-                          className={cx(
-                            'h-8 w-8 rounded-full border-2 transition-transform',
-                            style.stroke === color
-                              ? 'scale-110 border-[var(--color-accent)]'
-                              : 'border-black/10 hover:scale-105',
-                          )}
-                          style={{ backgroundColor: color }}
-                          aria-label={`Ink ${color}`}
-                          onClick={() => onStyleChange({ stroke: color })}
-                        />
-                      ))}
-                    </div>
-                  </FlyoutMenu>
-                ) : null}
-              </SectionButton>
-            ) : null}
-          </div>
-
-          {/* ---- history: its own box, detached below the sections column ----- */}
-          <div className="toolbar flex-col" role="group" aria-label="History">
-            <Tooltip label="Undo" shortcut="⌘Z" side="right">
-              <button
-                type="button"
-                className="tool-button"
-                onClick={onUndo}
-                disabled={!canUndo}
-                aria-label="Undo"
-              >
-                <UndoGlyph />
-              </button>
-            </Tooltip>
-            <Tooltip label="Redo" shortcut="⌘⇧Z" side="right">
-              <button
-                type="button"
-                className="tool-button"
-                onClick={onRedo}
-                disabled={!canRedo}
-                aria-label="Redo"
-              >
-                <RedoGlyph />
-              </button>
-            </Tooltip>
-          </div>
+              <SparkleGlyph size={13} />
+              {suggestion}
+            </button>
+          ))}
         </div>
       ) : null}
 
-      {/* ---- column 2 & 3: media and apps, unchanged ---------------------- */}
-      {visibleColumns.media ? (
-        <MediaColumn
-          can={can}
-          tool={tool}
-          onToolChange={onToolChange}
-          onQuickCreate={onQuickCreate}
-        />
-      ) : null}
-      {visibleColumns.apps ? (
-        <AppsColumn can={can} onQuickCreate={onQuickCreate} onAttachLink={onAttachLink} />
-      ) : null}
+      <div className="dock-tray">
+        <div
+          className="dock"
+          role="toolbar"
+          aria-label="Tools"
+          style={{
+            width: dockWidth ?? undefined,
+            transition: 'width 520ms var(--ease-glide)',
+          }}
+        >
+          <span ref={indicatorRef} className="dock-ind" aria-hidden />
+
+          {mode === 'tools' ? (
+            <div ref={faceRef} className="flex w-max items-center gap-[2px]">
+              <DockButton
+                dockKey="select"
+                label="Select"
+                shortcut="V"
+                active={litKey === 'select'}
+                onClick={() => pickTool('select')}
+              >
+                <CursorIcon size={20} />
+              </DockButton>
+              <DockButton
+                dockKey="hand"
+                label="Hand"
+                shortcut="H"
+                active={litKey === 'hand'}
+                onClick={() => pickTool('hand')}
+              >
+                <HandIcon size={20} />
+              </DockButton>
+
+              <span className="dock-sep" aria-hidden />
+
+              {visible('sticky') ? (
+                <DockButton
+                  dockKey="sticky"
+                  label="Sticky note"
+                  shortcut="S"
+                  active={litKey === 'sticky'}
+                  expanded={openSection === 'sticky'}
+                  onClick={() => toggleSection('sticky')}
+                  flyout={
+                    openSection === 'sticky' ? (
+                      <FlyoutMenu open onClose={closeFlyout} width="w-[15.5rem]">
+                        <div className="grid grid-cols-4 gap-1.5 p-1">
+                          {[...STICKY_SWATCHES, ...STICKY_NEUTRALS].map((swatch) => (
+                            <button
+                              key={swatch.tone}
+                              type="button"
+                              className={cx(
+                                'h-12 rounded-[12px] transition-transform duration-200',
+                                stickyTone === swatch.tone
+                                  ? 'scale-[1.04] ring-2 ring-[var(--color-select)] ring-offset-2 ring-offset-white'
+                                  : 'hover:scale-[1.04]',
+                              )}
+                              style={{
+                                backgroundColor: swatch.fill,
+                                boxShadow: 'inset 0 0 0 1px rgb(17 18 22 / 0.08)',
+                              }}
+                              aria-label={`Sticky ${swatch.tone}`}
+                              aria-pressed={stickyTone === swatch.tone}
+                              onClick={() => {
+                                onStickyToneChange(swatch.tone);
+                                pickTool('sticky');
+                              }}
+                            />
+                          ))}
+                        </div>
+                        <div className="p-1 pt-1.5">
+                          <button
+                            type="button"
+                            className="btn-ink !h-10 w-full justify-center !rounded-[12px] !text-[13.5px]"
+                            onClick={() => pickTool('sticky')}
+                          >
+                            <StickyIcon size={15} /> Place sticky note
+                          </button>
+                        </div>
+                      </FlyoutMenu>
+                    ) : null
+                  }
+                >
+                  <StickyIcon size={20} />
+                </DockButton>
+              ) : null}
+
+              {visible('text') ? (
+                <DockButton
+                  dockKey="text"
+                  label="Text"
+                  shortcut="T"
+                  active={litKey === 'text'}
+                  onClick={() => pickTool('text')}
+                >
+                  <TextIcon size={20} />
+                </DockButton>
+              ) : null}
+
+              {shapesItems.length > 0 ? (
+                <DockButton
+                  dockKey="shapes"
+                  label="Shapes and lines"
+                  active={litKey === 'shapes'}
+                  expanded={openSection === 'shapes'}
+                  onClick={() => toggleSection('shapes')}
+                  flyout={
+                    openSection === 'shapes' ? (
+                      <FlyoutMenu open onClose={closeFlyout} width="w-56">
+                        {shapesItems.map((id) => {
+                          const Icon = iconFor(id);
+                          const shapeIcon =
+                            id === 'connector' ? (
+                              <ElbowArrowIcon size={16} />
+                            ) : id === 'polygon' ? (
+                              <DiamondIcon size={16} />
+                            ) : (
+                              <Icon size={16} />
+                            );
+                          return (
+                            <FlyoutRow
+                              key={id}
+                              icon={shapeIcon}
+                              label={
+                                id === 'connector'
+                                  ? 'Elbow arrow'
+                                  : id === 'polygon'
+                                    ? 'Rhombus'
+                                    : TOOLS[id].label
+                              }
+                              shortcut={TOOLS[id].shortcut.toUpperCase()}
+                              active={tool === id}
+                              onClick={() => pickTool(id)}
+                            />
+                          );
+                        })}
+                      </FlyoutMenu>
+                    ) : null
+                  }
+                >
+                  <ShapesGlyph />
+                </DockButton>
+              ) : null}
+
+              {drawItems.length > 0 ? (
+                <DockButton
+                  dockKey="draw"
+                  label="Draw"
+                  active={litKey === 'draw'}
+                  expanded={openSection === 'draw'}
+                  onClick={() => toggleSection('draw')}
+                  flyout={
+                    openSection === 'draw' ? (
+                      <FlyoutMenu open onClose={closeFlyout} width="w-52">
+                        {drawItems.map((id) => {
+                          const Icon = iconFor(id);
+                          return (
+                            <FlyoutRow
+                              key={id}
+                              icon={<Icon size={16} />}
+                              label={TOOLS[id].label}
+                              shortcut={TOOLS[id].shortcut.toUpperCase()}
+                              active={tool === id}
+                              onClick={() => pickTool(id)}
+                            />
+                          );
+                        })}
+                        <FlyoutRule />
+                        {/* Ink chips: the colours the pen tools default to. */}
+                        <div className="flex items-center justify-center gap-2 py-1.5">
+                          {[style.stroke, ...INK_PALETTE.slice(0, 3)].map((color, index) => (
+                            <button
+                              key={`${color}-${index}`}
+                              type="button"
+                              className={cx(
+                                'h-8 w-8 rounded-full transition-transform duration-200',
+                                style.stroke === color && index === 0
+                                  ? 'scale-110 ring-2 ring-[var(--color-select)] ring-offset-2 ring-offset-white'
+                                  : 'hover:scale-105',
+                              )}
+                              style={{
+                                backgroundColor: color,
+                                boxShadow: 'inset 0 0 0 1px rgb(17 18 22 / 0.12)',
+                              }}
+                              aria-label={`Ink ${color}`}
+                              onClick={() => onStyleChange({ stroke: color })}
+                            />
+                          ))}
+                        </div>
+                      </FlyoutMenu>
+                    ) : null
+                  }
+                >
+                  <PenIcon size={20} />
+                </DockButton>
+              ) : null}
+
+              {insertTiles.length > 0 || styleEnabled ? (
+                <span className="dock-sep" aria-hidden />
+              ) : null}
+
+              {insertTiles.length > 0 ? (
+                <DockButton
+                  dockKey="insert"
+                  label="Insert"
+                  active={litKey === 'insert'}
+                  expanded={openSection === 'insert'}
+                  onClick={() => toggleSection('insert')}
+                  flyout={
+                    openSection === 'insert' ? (
+                      <FlyoutMenu open onClose={closeFlyout} width="w-[19rem]">
+                        <p className="px-2 pt-1 pb-2 text-[12.5px] font-semibold text-[var(--color-chrome-muted)]">
+                          Add to the canvas
+                        </p>
+                        <div className="grid grid-cols-3 gap-1">
+                          {insertTiles.map((tile) => (
+                            <button
+                              key={tile.id}
+                              type="button"
+                              className="flex flex-col items-center gap-1.5 rounded-[14px] px-1.5 py-2.5 text-[12.5px] font-medium text-[var(--color-chrome-text)] transition-colors duration-200 hover:bg-[var(--color-chrome-hover)]"
+                              onClick={tile.onSelect}
+                            >
+                              <span
+                                className="grid h-10 w-10 place-items-center rounded-[12px]"
+                                style={{
+                                  backgroundColor: `color-mix(in srgb, ${tile.color} 13%, white)`,
+                                  color: tile.color,
+                                }}
+                              >
+                                {tile.icon}
+                              </span>
+                              <span className="w-full truncate text-center">{tile.label}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </FlyoutMenu>
+                    ) : null
+                  }
+                >
+                  <PlusIcon size={20} />
+                </DockButton>
+              ) : null}
+
+              {styleEnabled ? (
+                <DockButton
+                  dockKey="format"
+                  label="Format"
+                  active={litKey === 'format'}
+                  expanded={openSection === 'format'}
+                  onClick={() => toggleSection('format')}
+                  flyout={
+                    openSection === 'format' ? (
+                      <FlyoutMenu open onClose={closeFlyout} width="w-60">
+                        <StylePanel style={style} onChange={onStyleChange} />
+                        <FlyoutRule />
+                        <AnimateSection
+                          disabled={selectionCount === 0}
+                          selectionAnimation={selectionAnimation ?? null}
+                          onApply={(preset, durationMs, delayMs) => {
+                            onApplyAnimation?.(preset, durationMs, delayMs);
+                            closeFlyout();
+                          }}
+                        />
+                      </FlyoutMenu>
+                    ) : null
+                  }
+                >
+                  <FormatGlyph />
+                </DockButton>
+              ) : null}
+
+              {/* Selection actions appear only while something is selected. */}
+              {selectionCount > 0 ? (
+                <>
+                  <span className="dock-sep" aria-hidden />
+                  <DockButton dockKey="lock" label="Lock" onClick={onLock}>
+                    <LockIcon size={18} />
+                  </DockButton>
+                  <DockButton dockKey="delete" label="Delete" shortcut="Del" onClick={onDelete}>
+                    <TrashIcon size={18} />
+                  </DockButton>
+                </>
+              ) : null}
+
+              {onAskAi ? (
+                <>
+                  <span className="dock-sep" aria-hidden />
+                  <Tooltip label="Ask AI to draft on the canvas" shortcut="/" side="top">
+                    <button type="button" className="dock-ai" onClick={openAi} data-dock-ai>
+                      <span className="orb" aria-hidden />
+                      Ask AI
+                    </button>
+                  </Tooltip>
+                </>
+              ) : null}
+            </div>
+          ) : (
+            <div ref={faceRef} className="flex w-[min(620px,calc(100vw-58px))] items-center gap-2">
+              <form
+                className="flex min-w-0 flex-1 items-center gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void submitPrompt(prompt);
+                }}
+              >
+                <span className="orb ml-1.5" data-busy={busy} aria-hidden />
+                <label htmlFor="dock-ai-prompt" className="sr-only">
+                  Ask AI
+                </label>
+                <input
+                  id="dock-ai-prompt"
+                  ref={inputRef}
+                  value={prompt}
+                  disabled={busy}
+                  maxLength={500}
+                  autoComplete="off"
+                  onChange={(event) => setPrompt(event.target.value)}
+                  onKeyDown={(event) => {
+                    event.stopPropagation();
+                    if (event.key === 'Escape') {
+                      event.preventDefault();
+                      closeAi();
+                    }
+                  }}
+                  placeholder="Ask AI to draft, plan or brainstorm here"
+                  className="h-[46px] min-w-0 flex-1 bg-transparent text-[15px] font-medium text-[var(--color-chrome-text)] outline-none placeholder:text-[var(--color-chrome-muted)]"
+                />
+                <button
+                  type="submit"
+                  className="btn-ink !h-10 !rounded-[13px] !px-4 !text-[13.5px] disabled:opacity-60"
+                  disabled={busy || prompt.trim().length < 2}
+                >
+                  {busy ? 'Drafting…' : 'Generate'}
+                </button>
+              </form>
+              <Tooltip label="Close" shortcut="Esc" side="top">
+                <button
+                  type="button"
+                  className="tool-button"
+                  onClick={closeAi}
+                  aria-label="Close Ask AI"
+                  disabled={busy}
+                >
+                  <CloseIcon size={18} />
+                </button>
+              </Tooltip>
+            </div>
+          )}
+        </div>
+      </div>
 
       {marketplaceOpen ? (
         <TemplatesMarketplace
@@ -656,180 +851,148 @@ export function Toolbar({
           }}
         />
       ) : null}
-
-      {/* Selection actions follow the palette; they are also in the context menu. */}
-      {selectionCount > 0 ? (
-        <div className="toolbar toolbar-sections">
-          <Tooltip label="Lock" side="right">
-            <button
-              type="button"
-              className="tool-button"
-              onClick={onLock}
-              aria-label="Lock selection"
-            >
-              <LockIcon size={16} />
-            </button>
-          </Tooltip>
-          <Tooltip label="Delete" shortcut="Del" side="right">
-            <button
-              type="button"
-              className="tool-button hover:text-[#e08a80]"
-              onClick={onDelete}
-              aria-label="Delete selection"
-            >
-              <TrashIcon size={16} />
-            </button>
-          </Tooltip>
-        </div>
-      ) : null}
     </div>
   );
 }
 
-/** A single top-level section: a round button with an optional flyout. */
-function SectionButton({
-  id,
+/** One dock button: tooltip above, optional flyout anchored to it. */
+function DockButton({
+  dockKey,
   label,
-  icon,
-  open,
+  shortcut,
   active,
-  onToggle,
+  expanded,
+  onClick,
+  flyout,
   children,
 }: {
-  id: string;
+  dockKey: string;
   label: string;
-  icon: React.ReactNode;
-  open: boolean;
-  active: boolean;
-  onToggle: () => void;
-  children?: React.ReactNode;
+  shortcut?: string;
+  active?: boolean;
+  expanded?: boolean;
+  onClick: () => void;
+  flyout?: React.ReactNode;
+  children: React.ReactNode;
 }) {
   const anchorRef = useRef<HTMLDivElement>(null);
 
   return (
     <FlyoutAnchorContext.Provider value={anchorRef}>
-      <div key={id} ref={anchorRef} className="relative">
-        <Tooltip label={label} side="right">
+      <div ref={anchorRef} data-dock-key={dockKey} className="relative flex flex-none">
+        <Tooltip label={label} shortcut={shortcut} side="top">
           <button
             type="button"
             className="tool-button"
             data-section-toggle
-            data-active={active || open}
-            onClick={onToggle}
+            data-active={Boolean(active)}
+            onClick={onClick}
             aria-label={label}
-            aria-expanded={children ? open : undefined}
+            aria-pressed={flyout === undefined ? Boolean(active) : undefined}
+            aria-expanded={flyout !== undefined ? Boolean(expanded) : undefined}
           >
-            {icon}
+            {children}
           </button>
         </Tooltip>
-        {children}
+        {flyout}
       </div>
     </FlyoutAnchorContext.Provider>
   );
 }
 
-/** Column 2 — media and content. */
-function MediaColumn({
-  can,
-  tool,
-  onToolChange,
-  onQuickCreate,
-}: {
-  can: (capability: Capability) => boolean;
-  tool: ToolId;
-  onToolChange: (id: ToolId) => void;
-  onQuickCreate?: (kind: QuickCreateKind, template?: string) => void;
-}) {
-  const visible = (id: ToolId): boolean => {
-    const capability = TOOLS[id].capability;
-    return !capability || can(capability as Capability);
-  };
-
-  const items = (['image', 'video', 'audio', 'file'] as ToolId[]).filter(visible);
-  if (items.length === 0) return null;
-
-  return (
-    <div className="toolbar toolbar-sections" aria-label="Media">
-      {items.map((id) => {
-        const Icon = iconFor(id);
-        const definition = TOOLS[id];
-        const label = `Add ${definition.label.toLowerCase()}`;
-        return (
-          <Tooltip key={id} label={label} shortcut={definition.shortcut} side="right">
-            <button
-              type="button"
-              className="tool-button"
-              data-active={tool === id}
-              onClick={() => onToolChange(id)}
-              aria-label={label}
-              aria-pressed={tool === id}
-            >
-              <Icon size={17} />
-            </button>
-          </Tooltip>
-        );
-      })}
-      <Tooltip label="Templates" side="right">
-        <button
-          type="button"
-          className="tool-button"
-          onClick={() => onQuickCreate?.('code', 'blank')}
-          aria-label="Templates"
-        >
-          <TemplateIcon size={17} />
-        </button>
-      </Tooltip>
-    </div>
-  );
+interface InsertTile {
+  id: string;
+  label: string;
+  color: string;
+  icon: React.ReactNode;
+  onSelect: () => void;
 }
 
-/** Column 3 — apps and integrations. */
-function AppsColumn({
-  can,
+/**
+ * The Insert grid: media uploads, the four apps, frames and tables,
+ * templates and links — everything the old second and third columns held,
+ * filtered by what this role may create.
+ */
+function buildInsertTiles({
+  visible,
+  pickTool,
   onQuickCreate,
   onAttachLink,
+  openTemplates,
+  closeFlyout,
 }: {
-  can: (capability: Capability) => boolean;
+  visible: (id: ToolId) => boolean;
+  pickTool: (id: ToolId) => void;
   onQuickCreate?: (kind: QuickCreateKind, template?: string) => void;
   onAttachLink?: () => void;
-}) {
-  const visible = (id: ToolId): boolean => {
-    const capability = TOOLS[id].capability;
-    return !capability || can(capability as Capability);
+  openTemplates: () => void;
+  closeFlyout: () => void;
+}): InsertTile[] {
+  const tiles: InsertTile[] = [];
+  const add = (tile: InsertTile, when = true) => {
+    if (when) tiles.push(tile);
   };
 
-  const items = (['document', 'spreadsheet', 'presentation', 'code'] as ToolId[]).filter(visible);
+  const app = (kind: QuickCreateKind, label: string, color: string, Icon: (props: IconProps) => React.ReactElement) =>
+    add(
+      {
+        id: kind,
+        label,
+        color,
+        icon: <Icon size={18} />,
+        onSelect: () => {
+          closeFlyout();
+          onQuickCreate?.(kind);
+        },
+      },
+      Boolean(onQuickCreate) && visible(kind),
+    );
 
-  return (
-    <div className="toolbar toolbar-sections" aria-label="Apps">
-      {items.map((id) => {
-        const Icon = iconFor(id);
-        const label = `New ${TOOLS[id].label.toLowerCase()}`;
-        return (
-          <Tooltip key={id} label={label} shortcut={TOOLS[id].shortcut} side="right">
-            <button
-              type="button"
-              className="tool-button"
-              onClick={() => onQuickCreate?.(id as QuickCreateKind)}
-              aria-label={label}
-            >
-              <Icon size={17} />
-            </button>
-          </Tooltip>
-        );
-      })}
-      <Tooltip label="Attach from an integration" side="right">
-        <button
-          type="button"
-          className="tool-button"
-          onClick={() => onAttachLink?.()}
-          aria-label="Attach from an integration"
-        >
-          <LinkIcon size={17} />
-        </button>
-      </Tooltip>
-    </div>
+  app('document', 'Document', '#2f6bff', DocumentIcon);
+  app('spreadsheet', 'Sheet', '#12a39a', SheetIcon);
+  app('presentation', 'Slides', '#f76b15', SlidesIcon);
+  app('code', 'Code', '#121316', CodeIcon);
+
+  const place = (id: ToolId, label: string, color: string) => {
+    const Icon = iconFor(id);
+    add(
+      { id, label, color, icon: <Icon size={18} />, onSelect: () => pickTool(id) },
+      visible(id),
+    );
+  };
+
+  place('frame', 'Frame', '#55585f');
+  place('table', 'Table', '#12a39a');
+  place('image', 'Image', '#7c5cff');
+  place('video', 'Video', '#e5484d');
+  place('audio', 'Audio', '#d4880a');
+  place('file', 'File', '#55585f');
+
+  add(
+    {
+      id: 'templates',
+      label: 'Templates',
+      color: '#7c5cff',
+      icon: <TemplateIcon size={18} />,
+      onSelect: openTemplates,
+    },
+    Boolean(onQuickCreate) && visible('code'),
   );
+  add(
+    {
+      id: 'link',
+      label: 'Link',
+      color: '#2f6bff',
+      icon: <LinkIcon size={18} />,
+      onSelect: () => {
+        closeFlyout();
+        onAttachLink?.();
+      },
+    },
+    Boolean(onAttachLink),
+  );
+
+  return tiles;
 }
 
 // ---------------------------------------------------------------------------
@@ -837,9 +1000,9 @@ function AppsColumn({
 // ---------------------------------------------------------------------------
 
 /** Filled four-point sparkle — the AI section's identity. */
-function SparkleGlyph() {
+function SparkleGlyph({ size = 18 }: { size?: number } = {}) {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden>
       <path d="M12 2c.6 4.8 2.4 7.4 8 8-5.6.6-7.4 3.2-8 8-.6-4.8-2.4-7.4-8-8 5.6-.6 7.4-3.2 8-8z" />
     </svg>
   );
@@ -940,7 +1103,7 @@ function StylePanel({
 }) {
   return (
     <div className="p-1.5">
-      <p className="px-2 pb-1 text-[10px] font-semibold tracking-wide text-[var(--color-chrome-muted)] uppercase">
+      <p className="px-2 pb-1 text-[12.5px] font-semibold text-[var(--color-chrome-muted)]">
         Style
       </p>
 
@@ -1064,8 +1227,8 @@ function AnimateSection({
 
   return (
     <div className={cx('p-1.5', disabled && 'pointer-events-none opacity-45')}>
-      <p className="flex items-center gap-1.5 px-2 pb-1 text-[10px] font-semibold tracking-wide text-[var(--color-chrome-muted)] uppercase">
-        <AnimationIcon size={11} /> Animate {disabled ? '· select objects first' : ''}
+      <p className="flex items-center gap-1.5 px-2 pb-1 text-[12.5px] font-semibold text-[var(--color-chrome-muted)]">
+        <AnimationIcon size={12} /> Animate {disabled ? '(select objects first)' : ''}
       </p>
 
       <div className="grid grid-cols-3 gap-1 px-1">

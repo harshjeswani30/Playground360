@@ -19,6 +19,7 @@ import {
 } from '@playground/shared';
 import {
   fontStack,
+  spaceColor,
   stickyTone,
   themeFor,
   type CanvasBackground,
@@ -189,7 +190,27 @@ function drawBackground(
   ctx.fillStyle = theme.paper;
   ctx.fillRect(0, 0, viewport.width, viewport.height);
 
-  const wantsRules = showGrid || background === 'GRID' || background === 'DOTS' || background === 'RULED';
+  // v2 paper: a soft studio light from the top-left corner. Fixed to the
+  // screen rather than the world, so it reads as lighting, not content.
+  if (background === 'CREAM_PAPER') {
+    const glow = ctx.createRadialGradient(
+      viewport.width * 0.12,
+      -viewport.height * 0.15,
+      0,
+      viewport.width * 0.12,
+      -viewport.height * 0.15,
+      Math.max(viewport.width, viewport.height) * 0.95,
+    );
+    glow.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
+    glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, viewport.width, viewport.height);
+  }
+
+  // The default paper carries a fine, quiet dot grid; DOTS is the stronger one.
+  const paperDots = background === 'CREAM_PAPER' && !showGrid;
+  const wantsRules =
+    showGrid || paperDots || background === 'GRID' || background === 'DOTS' || background === 'RULED';
   if (!wantsRules) return;
 
   const spacing = gridSpacing(viewport.zoom);
@@ -203,9 +224,11 @@ function drawBackground(
 
   ctx.save();
 
-  if (background === 'DOTS') {
-    ctx.fillStyle = theme.ruleStrong;
-    const radius = Math.min(1.5, Math.max(0.5, screenSpacing / 24));
+  if (background === 'DOTS' || paperDots) {
+    ctx.fillStyle = paperDots ? theme.rule : theme.ruleStrong;
+    const radius = paperDots
+      ? Math.min(1.15, Math.max(0.5, screenSpacing / 28))
+      : Math.min(1.5, Math.max(0.5, screenSpacing / 24));
     for (let x = offsetX; x < viewport.width + screenSpacing; x += screenSpacing) {
       for (let y = offsetY; y < viewport.height + screenSpacing; y += screenSpacing) {
         ctx.beginPath();
@@ -745,28 +768,34 @@ function drawSticky(ctx: CanvasRenderingContext2D, object: StickyObject, context
   const rect = bounds(object);
   const tone = stickyTone(object.tone);
 
+  // v2 sticky: a soft lifted shadow, gently rounded corners and a hairline
+  // edge that only separates the note from a same-coloured neighbour.
   ctx.save();
   if (object.style.shadow !== false) {
-    ctx.shadowColor = 'rgba(60, 50, 35, 0.18)';
-    ctx.shadowBlur = 8;
-    ctx.shadowOffsetY = 3;
+    const zoom = Math.max(context.viewport.zoom, 0.1);
+    ctx.shadowColor = 'rgba(17, 18, 22, 0.14)';
+    ctx.shadowBlur = Math.min(28, 18 * zoom);
+    ctx.shadowOffsetY = Math.min(12, 7 * zoom);
   }
   ctx.fillStyle = tone.fill;
   ctx.beginPath();
-  ctx.roundRect(rect.x, rect.y, rect.width, rect.height, 3);
+  ctx.roundRect(rect.x, rect.y, rect.width, rect.height, 6);
   ctx.fill();
   ctx.restore();
 
+  ctx.save();
+  ctx.globalAlpha = 0.55;
   ctx.strokeStyle = tone.border;
   ctx.lineWidth = 1;
   ctx.setLineDash([]);
   ctx.beginPath();
-  ctx.roundRect(rect.x, rect.y, rect.width, rect.height, 3);
+  ctx.roundRect(rect.x, rect.y, rect.width, rect.height, 6);
   ctx.stroke();
+  ctx.restore();
 
   if (!object.text) return;
 
-  const inner: Rect = { x: rect.x + 10, y: rect.y + 10, width: rect.width - 20, height: rect.height - 20 };
+  const inner: Rect = { x: rect.x + 16, y: rect.y + 14, width: rect.width - 32, height: rect.height - 28 };
   if (context.viewport.zoom < LOD_TEXT_ZOOM) {
     drawTextPlaceholder(ctx, inner, { ...object.style, stroke: tone.ink });
     return;
@@ -781,10 +810,21 @@ function drawFrame(ctx: CanvasRenderingContext2D, object: FrameObject, context: 
   const assigned = Boolean(object.assignedToId);
   const radius = object.style.radius ?? 12;
 
-  ctx.fillStyle = hasFill(object.style) ? object.style.fill : context.theme.frameFill;
+  // v2 frame: a white sheet with a very diffused shadow, so spaces read as
+  // calm surfaces floating on the paper.
+  ctx.save();
+  ctx.shadowColor = 'rgba(17, 18, 22, 0.07)';
+  ctx.shadowBlur = Math.min(48, 40 * Math.max(context.viewport.zoom, 0.1));
+  ctx.shadowOffsetY = Math.min(18, 14 * Math.max(context.viewport.zoom, 0.1));
+  // '#fffdf7' was the old cream default frames were saved with; treat it as
+  // "no colour chosen" so existing boards pick up the current frame fill.
+  const storedFill = hasFill(object.style) ? object.style.fill : null;
+  ctx.fillStyle =
+    storedFill && storedFill.toLowerCase() !== '#fffdf7' ? storedFill : context.theme.frameFill;
   ctx.beginPath();
   ctx.roundRect(rect.x, rect.y, rect.width, rect.height, radius);
   ctx.fill();
+  ctx.restore();
 
   ctx.strokeStyle = assigned ? context.theme.frameAssigned : context.theme.frameBorder;
   ctx.lineWidth = Math.max(1, object.style.strokeWidth) / Math.max(context.viewport.zoom, 0.2);
@@ -795,17 +835,25 @@ function drawFrame(ctx: CanvasRenderingContext2D, object: FrameObject, context: 
 
   // Frame label sits above the frame and keeps a constant screen size so it
   // stays legible when zoomed out to survey everyone's work (§12).
-  const labelSize = 13 / Math.max(context.viewport.zoom, 0.05);
+  const labelSize = 15 / Math.max(context.viewport.zoom, 0.05);
   if (labelSize < 400) {
     const assignee = context.frameAssignees?.get(object.id);
     const label = assignee ? `${object.name} · ${assignee}` : object.name;
+    const baseline = rect.y - labelSize * 0.55;
+    const dot = labelSize * 0.27;
 
     ctx.save();
-    ctx.font = `600 ${labelSize}px ${fontStack('sans')}`;
+    // The frame's space colour, shared with the spaces switcher in the chrome.
+    ctx.fillStyle = assigned ? context.theme.frameAssigned : spaceColor(object.id);
+    ctx.beginPath();
+    ctx.arc(rect.x + dot, baseline - labelSize * 0.36, dot, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.font = `650 ${labelSize}px ${fontStack('sans')}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'bottom';
-    ctx.fillStyle = assigned ? context.theme.frameAssigned : context.theme.frameLabel;
-    ctx.fillText(label, rect.x, rect.y - labelSize * 0.4);
+    ctx.fillStyle = assigned ? context.theme.frameAssigned : context.theme.ink;
+    ctx.fillText(label, rect.x + dot * 2 + labelSize * 0.45, baseline);
     ctx.restore();
   }
 }

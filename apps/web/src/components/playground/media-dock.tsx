@@ -176,7 +176,7 @@ export function MediaDock({
             // `top-16` anchors it below the top bar; the height comes from the
             // cards themselves, capped so a room full of cameras scrolls
             // instead of running off the bottom.
-            'overlay top-16 flex w-[238px] flex-col gap-2',
+            'overlay top-[76px] flex w-[238px] flex-col gap-2',
             // 16rem clears the chat/files panel (w-80 = 20rem) plus its margin.
             sidePanelOpen ? 'right-[21rem]' : 'right-3',
           )}
@@ -222,7 +222,7 @@ export function MediaDock({
           type="button"
           onClick={() => setCollapsed(false)}
           className={cx(
-            'overlay top-16 panel-chrome flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] text-[var(--color-chrome-muted)] hover:text-[var(--color-chrome-text)]',
+            'overlay top-[76px] panel-chrome flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] text-[var(--color-chrome-muted)] hover:text-[var(--color-chrome-text)]',
             sidePanelOpen ? 'right-[21rem]' : 'right-3',
           )}
           aria-label="Show cameras"
@@ -339,7 +339,7 @@ function VideoCard({
         // A shared screen is never mirrored: it is a picture of something
         // real, and flipping it makes text unreadable and left/right wrong.
         className={cx(
-          'h-full w-full bg-[var(--color-chrome)] object-cover',
+          'h-full w-full bg-[#16171b] object-cover',
           isSelf && stream.kind === 'camera' && '-scale-x-100',
         )}
         autoPlay
@@ -372,7 +372,7 @@ function RaisedHands({ peers, viewerId }: { peers: PresenceUser[]; viewerId: str
   if (hands.length === 0) return null;
 
   return (
-    <div className="overlay bottom-16 left-1/2 -translate-x-1/2">
+    <div className="overlay bottom-[104px] left-1/2 -translate-x-1/2">
       <div className="panel-chrome flex items-center gap-2 px-3 py-1.5 text-[12px] text-[var(--color-chrome-text)]">
         <span className="text-[var(--color-warning)]">
           <HandRaiseIcon size={14} />

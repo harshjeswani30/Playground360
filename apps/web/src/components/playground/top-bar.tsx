@@ -5,16 +5,16 @@ import type { Capability, PlaygroundRole, PresenterState } from '@playground/sha
 import type { RealtimeClient } from '@/lib/realtime/client';
 import type { ConnectionStatus } from '@/lib/realtime/client';
 import type { SaveStatus } from '@/lib/realtime/hooks';
-import { Dropdown, Tooltip } from '@/components/ui/primitives';
+import { Dropdown } from '@/components/ui/primitives';
 import {
   BroadcastIcon,
   CheckIcon,
   ChevronDownIcon,
-  CloudIcon,
   CommandIcon,
   CrownIcon,
+  HistoryIcon,
+  HomeIcon,
   LockIcon,
-  LogoMark,
   OfflineIcon,
   PresentIcon,
   cx,
@@ -23,109 +23,98 @@ import { Spinner } from '@/components/ui/primitives';
 import type { PlaygroundMember } from './playground-shell';
 
 /**
- * Which tool palette columns are currently shown on the canvas. Toggled from
- * the Commands dropdown and persisted per browser, because a facilitator who
- * only presents does not need the app columns in the way.
- */
-export interface ToolbarColumns {
-  /** Column 1 — the eight sections (tools, sticky, shapes, draw, history). */
-  tools: boolean;
-  /** Column 2 — media: image, video, audio, file, templates. */
-  media: boolean;
-  /** Column 3 — apps: document, spreadsheet, presentation, code, integrations. */
-  apps: boolean;
-}
-
-/**
- * The top bar — identity and commands, anchored top-left.
+ * The brand pill (v2) — identity and commands, anchored top-left.
  *
- * Session controls (presenter, editing mode) live in {@link SessionControls},
- * which the shell mounts on the right beside the presence bar, so the two
- * halves of the chrome read as two anchored clusters rather than one long bar.
+ * The logo goes back to the workspace; the board name opens a small menu with
+ * every command. Session controls live on the right beside the faces they
+ * concern; the spaces switcher sits in the middle.
  */
 export function TopBar({
   playground,
   saveStatus,
   connectionStatus,
-  toolbarColumns,
-  onToolbarColumnsChange,
   onOpenPalette,
+  children,
 }: {
   playground: { id: string; name: string; workspaceId: string; archived: boolean };
   saveStatus: SaveStatus;
   connectionStatus: ConnectionStatus;
-  toolbarColumns: ToolbarColumns;
-  onToolbarColumnsChange: (patch: Partial<ToolbarColumns>) => void;
   onOpenPalette: () => void;
+  /** Extra pills that sit beside the brand (catch-up, focus timer). */
+  children?: React.ReactNode;
 }) {
-  const columnToggle = (key: keyof ToolbarColumns, label: string) => ({
-    id: `columns-${key}`,
-    label,
-    icon: toolbarColumns[key] ? (
-      <CheckIcon size={14} />
-    ) : (
-      <span
-        className="h-3.5 w-3.5 rounded-[3px] border border-[var(--color-chrome-border)]"
-        aria-hidden
-      />
-    ),
-    onSelect: () => onToolbarColumnsChange({ [key]: !toolbarColumns[key] }),
-  });
-
   return (
-    <header className="overlay top-3 left-3 flex items-center gap-2">
-      <div className="panel-chrome flex items-center gap-2 px-2.5 py-1.5">
+    <header className="overlay top-3 left-3 flex max-w-[calc(100vw-1.5rem)] flex-col items-start gap-2">
+      <div className="glass flex h-[52px] items-center gap-1.5 pr-3.5 pl-2">
         <Link
           href={`/w/${playground.workspaceId}`}
-          className="text-[var(--color-accent)]"
+          className="grid h-9 w-9 place-items-center rounded-[11px] transition-colors duration-200 hover:bg-[var(--color-chrome-hover)]"
           aria-label="Back to workspace"
         >
-          <LogoMark size={18} />
+          <BrandMark />
         </Link>
 
-        <span className="max-w-[240px] truncate text-[13px] font-semibold text-[var(--color-chrome-text)]">
-          {playground.name}
-        </span>
+        <Dropdown
+          align="start"
+          trigger={({ toggle, ref }) => (
+            <button
+              ref={ref}
+              type="button"
+              onClick={toggle}
+              className="flex h-9 max-w-[220px] items-center gap-1.5 rounded-[11px] px-2 text-[15px] font-semibold text-[var(--color-chrome-text)] transition-colors duration-200 hover:bg-[var(--color-chrome-hover)]"
+            >
+              <span className="truncate max-[760px]:max-w-[110px]">{playground.name}</span>
+              <ChevronDownIcon size={14} />
+            </button>
+          )}
+          items={[
+            {
+              id: 'all-commands',
+              label: 'All commands',
+              shortcut: '⌘K',
+              icon: <CommandIcon size={14} />,
+              onSelect: onOpenPalette,
+            },
+            {
+              id: 'activity',
+              label: 'Activity history',
+              icon: <HistoryIcon size={14} />,
+              onSelect: () => window.location.assign(`/p/${playground.id}/activity`),
+            },
+            'separator',
+            {
+              id: 'workspace',
+              label: 'Back to workspace',
+              icon: <HomeIcon size={14} />,
+              onSelect: () => window.location.assign(`/w/${playground.workspaceId}`),
+            },
+          ]}
+        />
 
         {playground.archived ? <span className="badge badge-neutral">Archived</span> : null}
 
-        <SaveIndicator status={saveStatus} connection={connectionStatus} />
+        <span className="mx-1 h-5 w-px bg-[var(--color-chrome-border)] max-[760px]:hidden" aria-hidden />
+        <span className="max-[760px]:hidden">
+          <SaveIndicator status={saveStatus} connection={connectionStatus} />
+        </span>
       </div>
 
-      <Dropdown
-        align="start"
-        trigger={({ toggle, ref }) => (
-          <button
-            ref={ref}
-            type="button"
-            onClick={toggle}
-            className="panel-chrome flex items-center gap-1.5 px-2.5 py-1.5 text-[13px] text-[var(--color-chrome-muted)] transition-colors hover:text-[var(--color-chrome-text)]"
-          >
-            <CommandIcon size={14} />
-            {/*
-              Labelled, not icon-only. A bare ⌘ glyph means nothing to anyone who
-              has not already learned it, and this control is the entry point to
-              every action the toolbar does not carry.
-            */}
-            <span className="hidden sm:inline">Commands</span>
-            <ChevronDownIcon size={12} />
-          </button>
-        )}
-        items={[
-          columnToggle('tools', 'Tools & sections column'),
-          columnToggle('media', 'Media & templates column'),
-          columnToggle('apps', 'Apps & integrations column'),
-          'separator',
-          {
-            id: 'all-commands',
-            label: 'All commands',
-            shortcut: '⌘K',
-            icon: <CommandIcon size={14} />,
-            onSelect: onOpenPalette,
-          },
-        ]}
-      />
+      {/* On a phone the spaces tabs take the second row, so these drop below them. */}
+      {children ? (
+        <div className="flex flex-wrap items-center gap-2 max-[760px]:mt-[52px]">{children}</div>
+      ) : null}
     </header>
+  );
+}
+
+/** The v2 mark: three overlapping circles in the space colours. */
+export function BrandMark({ size = 26 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 28 28" aria-hidden>
+      <circle cx="10" cy="10.5" r="6.5" fill="var(--color-space-study)" />
+      <circle cx="18" cy="10.5" r="6.5" fill="var(--color-space-build)" style={{ mixBlendMode: 'multiply' }} />
+      <circle cx="14" cy="17.5" r="6.5" fill="var(--color-space-plan)" style={{ mixBlendMode: 'multiply' }} />
+    </svg>
   );
 }
 
@@ -173,14 +162,17 @@ export function SessionControls({
               type="button"
               onClick={toggle}
               className={cx(
-                'panel-chrome flex items-center gap-1.5 px-2.5 py-1.5 text-[13px] transition-colors',
+                'glass flex h-[52px] items-center gap-2 text-[14px] font-semibold transition-colors duration-200',
                 presenter?.userId
-                  ? 'text-[var(--color-accent)]'
-                  : 'text-[var(--color-chrome-muted)] hover:text-[var(--color-chrome-text)]',
+                  ? 'px-4 text-[var(--color-select)]'
+                  : 'px-3.5 text-[var(--color-chrome-text)] hover:bg-white',
               )}
+              aria-label={presenterName ? `${presenterName} presenting` : 'Presenter'}
+              title={presenterName ? `${presenterName} presenting` : 'Presenter'}
             >
-              <PresentIcon size={15} />
-              {presenterName ? `${presenterName} presenting` : 'Presenter'}
+              <PresentIcon size={17} />
+              {/* Compact until someone presents; then the name is the point. */}
+              {presenterName ? `${presenterName} presenting` : null}
               <ChevronDownIcon size={13} />
             </button>
           )}
@@ -231,7 +223,7 @@ export function SessionControls({
           type="button"
           onClick={onToggleFollow}
           className={cx(
-            'panel-chrome flex items-center gap-1.5 px-2.5 py-1.5 text-[13px] transition-colors',
+            'glass flex h-[52px] items-center gap-2 px-4 text-[14px] font-semibold transition-colors duration-200',
             isFollowing
               ? 'text-[var(--color-accent)]'
               : 'text-[var(--color-chrome-muted)] hover:text-[var(--color-chrome-text)]',
@@ -252,10 +244,11 @@ export function SessionControls({
               ref={ref}
               type="button"
               onClick={toggle}
-              className="panel-chrome flex items-center gap-1.5 px-2.5 py-1.5 text-[13px] text-[var(--color-chrome-muted)] transition-colors hover:text-[var(--color-chrome-text)]"
+              className="glass flex h-[52px] items-center gap-2 px-3.5 text-[14px] font-semibold text-[var(--color-chrome-text)] transition-colors duration-200 hover:bg-white"
+              aria-label="Who can edit"
+              title="Who can edit"
             >
-              <LockIcon size={14} />
-              Editing
+              <LockIcon size={16} />
               <ChevronDownIcon size={13} />
             </button>
           )}
@@ -311,26 +304,33 @@ function SaveIndicator({
   switch (status) {
     case 'saving':
       return (
-        <span className="flex items-center gap-1 text-[11px] text-[var(--color-chrome-muted)]">
-          <Spinner size={11} /> Saving…
+        <span className="flex items-center gap-1.5 text-[13px] text-[var(--color-chrome-muted)]">
+          <span className="h-[7px] w-[7px] rounded-full bg-[#f2b544]" aria-hidden /> Saving
         </span>
       );
     case 'reconnecting':
       return (
-        <span className="flex items-center gap-1 text-[11px] text-[var(--color-warning)]">
-          <Spinner size={11} /> Reconnecting…
+        <span className="flex items-center gap-1.5 text-[13px] text-[var(--color-warning)]">
+          <Spinner size={11} /> Reconnecting
         </span>
       );
     case 'offline':
       return (
-        <span className="flex items-center gap-1 text-[11px] text-[var(--color-warning)]">
-          <OfflineIcon size={12} /> Offline — changes are kept and will sync
+        <span
+          className="flex items-center gap-1.5 text-[13px] text-[var(--color-warning)]"
+          title="Changes are kept on this device and will sync when you reconnect."
+        >
+          <OfflineIcon size={13} /> Offline, changes kept
         </span>
       );
     default:
       return (
-        <span className="flex items-center gap-1 text-[11px] text-[var(--color-chrome-muted)]">
-          <CloudIcon size={12} /> Saved
+        <span className="flex items-center gap-1.5 text-[13px] text-[var(--color-chrome-muted)]">
+          <span
+            className="h-[7px] w-[7px] rounded-full bg-[#3ccb8b] shadow-[0_0_0_3px_rgb(60_203_139_/_0.16)]"
+            aria-hidden
+          />
+          Saved
         </span>
       );
   }

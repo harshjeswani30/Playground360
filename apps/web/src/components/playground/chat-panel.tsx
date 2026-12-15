@@ -61,7 +61,7 @@ export function ChatPanel({
   };
 
   return (
-    <div className="overlay top-16 right-3 bottom-16 flex w-80 flex-col">
+    <div className="overlay top-[76px] right-3 bottom-20 flex w-[min(20rem,calc(100vw-1.5rem))] flex-col">
       <div className="panel-chrome flex min-h-0 flex-1 flex-col">
         <header className="flex items-center justify-between border-b border-[var(--color-chrome-border)] px-4 py-2.5">
           <span className="flex items-center gap-2 text-[13px] font-semibold text-[var(--color-chrome-text)]">

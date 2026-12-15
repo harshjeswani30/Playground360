@@ -34,27 +34,28 @@ export interface CanvasTheme {
 }
 
 export const CREAM_THEME: CanvasTheme = {
-  paper: '#f7f1e3',
-  paperEdge: '#efe7d5',
-  rule: 'rgba(120, 104, 80, 0.10)',
-  ruleStrong: 'rgba(120, 104, 80, 0.18)',
-  ink: '#2b2724',
-  inkSoft: '#6b6259',
-  selection: '#3d7fbf',
-  selectionFill: 'rgba(61, 127, 191, 0.10)',
+  // v2 "daylight": a clean, faintly warm off-white with a fine dot grid.
+  paper: '#f3f3f0',
+  paperEdge: '#ececea',
+  rule: 'rgba(24, 26, 34, 0.11)',
+  ruleStrong: 'rgba(24, 26, 34, 0.19)',
+  ink: '#121316',
+  inkSoft: '#55585f',
+  selection: '#2f6bff',
+  selectionFill: 'rgba(47, 107, 255, 0.08)',
   handle: '#ffffff',
-  handleBorder: '#3d7fbf',
-  frameBorder: '#c9bfae',
-  frameLabel: '#6b6259',
-  frameFill: '#fffdf7',
-  frameAssigned: '#2f8f83',
+  handleBorder: '#2f6bff',
+  frameBorder: '#e2e2dd',
+  frameLabel: '#55585f',
+  frameFill: '#ffffff',
+  frameAssigned: '#12a39a',
   remoteSelectionAlpha: 0.9,
 };
 
 export const PLAIN_THEME: CanvasTheme = {
   ...CREAM_THEME,
-  paper: '#fbfaf8',
-  paperEdge: '#f4f2ee',
+  paper: '#fafaf9',
+  paperEdge: '#f2f2f0',
 };
 
 export const BACKGROUNDS = ['CREAM_PAPER', 'PLAIN', 'GRID', 'DOTS', 'RULED'] as const;
@@ -66,13 +67,36 @@ export function themeFor(background: CanvasBackground): CanvasTheme {
 
 /** Sticky-note palette. Names are stored on the object, not raw hex. */
 export const STICKY_TONES: Record<string, { fill: string; border: string; ink: string }> = {
-  amber: { fill: '#fbe9a8', border: '#e8d183', ink: '#3a3222' },
-  rose: { fill: '#f8d3cf', border: '#e6b3ad', ink: '#3f2724' },
-  sage: { fill: '#d6e6cf', border: '#b6cfab', ink: '#243024' },
-  sky: { fill: '#d2e4f2', border: '#adc9de', ink: '#22313d' },
-  lilac: { fill: '#e2d8f0', border: '#c4b5dc', ink: '#2e2739' },
-  sand: { fill: '#ece2cf', border: '#d5c7ac', ink: '#352f24' },
+  amber: { fill: '#fff0a8', border: '#f1dd84', ink: '#2c2714' },
+  rose: { fill: '#ffd8ca', border: '#f2bfac', ink: '#3a2219' },
+  sage: { fill: '#cdefdb', border: '#acdcbf', ink: '#17301f' },
+  sky: { fill: '#d4e6ff', border: '#b3cdf2', ink: '#16263d' },
+  lilac: { fill: '#e4dcff', border: '#cabdf4', ink: '#251d40' },
+  sand: { fill: '#efeae0', border: '#dcd4c4', ink: '#2e2a22' },
 };
+
+/**
+ * Space colours (v2): each top-level frame is a "space" with its own colour,
+ * picked deterministically from its id so every client agrees without storing
+ * anything. The canvas draws it as the dot before a frame's name; the spaces
+ * switcher in the chrome uses the same function.
+ */
+export const SPACE_PALETTE = [
+  '#f76b15',
+  '#12a39a',
+  '#7c5cff',
+  '#2f6bff',
+  '#e5484d',
+  '#d4880a',
+] as const;
+
+export function spaceColor(id: string): string {
+  let hash = 0;
+  for (let index = 0; index < id.length; index += 1) {
+    hash = (hash * 31 + id.charCodeAt(index)) | 0;
+  }
+  return SPACE_PALETTE[Math.abs(hash) % SPACE_PALETTE.length]!;
+}
 
 export const DEFAULT_STICKY_TONE = 'amber';
 
@@ -106,7 +130,7 @@ export const FILL_PALETTE = [
 ] as const;
 
 export const FONT_STACKS: Record<string, string> = {
-  sans: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
+  sans: '"Figtree", "Segoe UI", system-ui, -apple-system, sans-serif',
   serif: '"Source Serif 4", Georgia, "Times New Roman", serif',
   mono: '"JetBrains Mono", "SF Mono", Consolas, "Liberation Mono", monospace',
   handwriting: '"Caveat", "Bradley Hand", "Segoe Script", cursive',

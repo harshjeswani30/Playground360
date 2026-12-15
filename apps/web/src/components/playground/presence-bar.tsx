@@ -21,6 +21,7 @@ export function PresenceBar({
   viewerId,
   can,
   inline,
+  bare,
 }: {
   client: RealtimeClient | null;
   members: PlaygroundMember[];
@@ -28,6 +29,8 @@ export function PresenceBar({
   can: (capability: Capability) => boolean;
   /** Skip the built-in top-right anchor; the shell supplies the cluster position. */
   inline?: boolean;
+  /** Avatars only, for embedding in another pill (v2 right cluster). */
+  bare?: boolean;
 }) {
   const peers = usePeers(client);
 
@@ -52,6 +55,36 @@ export function PresenceBar({
 
   const overflow = Math.max(0, entries.length - 8);
   const shown = entries.slice(0, 8);
+
+  const avatars = (
+    <div className="flex -space-x-2" title={`${entries.length} ${entries.length === 1 ? 'person' : 'people'} here`}>
+      {shown.map((peer) => (
+        <PresenceAvatar
+          key={peer.userId}
+          peer={peer}
+          isSelf={peer.userId === viewerId}
+          canManage={can('comm:mute:others') || can('presenter:grant')}
+          onGrantPresenter={() => client?.grantPresenter(peer.userId)}
+          onMute={() => client?.forceMute(peer.userId, 'audio')}
+          onRemove={
+            can('comm:participant:remove') && peer.userId !== viewerId
+              ? () => client?.removeParticipant(peer.userId)
+              : undefined
+          }
+        />
+      ))}
+      {overflow > 0 ? (
+        <span
+          className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[#eef0f3] text-[12px] font-semibold text-[var(--color-chrome-text)] ring-[2.5px] ring-white"
+          title={`${overflow} more`}
+        >
+          +{overflow}
+        </span>
+      ) : null}
+    </div>
+  );
+
+  if (bare) return avatars;
 
   const body = (
     <>
@@ -124,8 +157,8 @@ function PresenceAvatar({
         name={peer.name}
         src={peer.avatarUrl}
         color={peer.color}
-        size={32}
-        ring="var(--color-chrome-raised)"
+        size={34}
+        ring="#ffffff"
         title={isSelf ? `${peer.name} (you)` : peer.name}
       />
       {peer.isPresenter ? (
@@ -139,7 +172,7 @@ function PresenceAvatar({
       {peer.media.audio ? (
         <span
           className={cx(
-            'absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[var(--color-chrome)] text-white',
+            'absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[var(--color-chrome-ink)] text-white',
             peer.media.speaking && 'speaking-ring',
           )}
         >

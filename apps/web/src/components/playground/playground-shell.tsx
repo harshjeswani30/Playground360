@@ -21,7 +21,10 @@ import { FolderIcon } from '@/components/ui/icons';
 import { useCanvasController, type CanvasContextMenuEvent } from './use-canvas-controller';
 import { CanvasSurface } from './canvas-surface';
 import { Toolbar } from './toolbar';
-import { TopBar, SessionControls, type ToolbarColumns } from './top-bar';
+import { TopBar, SessionControls } from './top-bar';
+import { CatchUp } from './catch-up';
+import { FocusTimer, HistoryPill, ShareButton, SpacesSwitcher } from './v2-chrome';
+import { draftOnCanvasAction } from '@/lib/actions/ai-draft';
 import { ZoomControls } from './zoom-controls';
 import { PresenceBar } from './presence-bar';
 import { ActivityFeed } from './activity-feed';
@@ -172,31 +175,6 @@ function PlaygroundRoom({
   const toast = useToast();
   const [editingObject, setEditingObject] = useState<CanvasObject | null>(null);
 
-  // Which palette columns are shown, ticked from the Commands dropdown and
-  // remembered per browser — a facilitator who only presents keeps the app
-  // columns out of the way without touching a setting every session.
-  const [toolbarColumns, setToolbarColumns] = useState<ToolbarColumns>(() => {
-    if (typeof window === 'undefined') return { tools: true, media: true, apps: true };
-    try {
-      const raw = window.localStorage.getItem('playground.toolbarColumns');
-      if (raw) return { tools: true, media: true, apps: true, ...JSON.parse(raw) };
-    } catch {
-      // Corrupt or unavailable storage — default to everything visible.
-    }
-    return { tools: true, media: true, apps: true };
-  });
-
-  const patchToolbarColumns = useCallback((patch: Partial<ToolbarColumns>) => {
-    setToolbarColumns((current) => {
-      const next = { ...current, ...patch };
-      try {
-        window.localStorage.setItem('playground.toolbarColumns', JSON.stringify(next));
-      } catch {
-        // Storage unavailable — the toggle still works for this session.
-      }
-      return next;
-    });
-  }, []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   // Takes the document so an open window always reflects the live object: a
   // rename made here, or by anyone else, reaches its title bar.
@@ -393,6 +371,151 @@ function PlaygroundRoom({
   useEffect(() => {
     canvasApiRef.current = canvas;
   });
+
+  // ---- v2: spaces, catch-up and Ask AI -------------------------------------
+
+  /** 'all' or the id of the top-level frame ("space") the camera is on. */
+  const [activeSpace, setActiveSpace] = useState<string>('all');
+  const framesRef = useRef(canvas.frames);
+  framesRef.current = canvas.frames;
+  /** While a tab-initiated flight runs, the tab the user picked stays lit. */
+  const spaceLockUntilRef = useRef(0);
+
+  // The active tab follows the camera: the frame under the middle of the view,
+  // or "Everything" when the view takes in several frames, or none.
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const api = canvasApiRef.current;
+      if (!api || performance.now() < spaceLockUntilRef.current) return;
+      const viewport = api.viewport();
+      if (viewport.width <= 0 || viewport.zoom <= 0) return;
+      const view = {
+        x: viewport.x,
+        y: viewport.y,
+        width: viewport.width / viewport.zoom,
+        height: viewport.height / viewport.zoom,
+      };
+      const centre = { x: view.x + view.width / 2, y: view.y + view.height / 2 };
+      const frames = framesRef.current;
+      const framesInView = frames.filter((frame) => {
+        const x = frame.x + frame.width / 2;
+        const y = frame.y + frame.height / 2;
+        return x >= view.x && x <= view.x + view.width && y >= view.y && y <= view.y + view.height;
+      }).length;
+      const under = frames.find(
+        (frame) =>
+          centre.x >= frame.x &&
+          centre.x <= frame.x + frame.width &&
+          centre.y >= frame.y &&
+          centre.y <= frame.y + frame.height,
+      );
+      const next = framesInView > 1 || !under ? 'all' : under.id;
+      setActiveSpace((current) => (current === next ? current : next));
+    }, 350);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const selectSpace = useCallback((id: string) => {
+    const api = canvasApiRef.current;
+    if (!api) return;
+    setActiveSpace(id);
+    spaceLockUntilRef.current = performance.now() + 1400;
+
+    if (id === 'all') {
+      const pool = api.getObjects().filter((object) => !object.hidden);
+      if (pool.length === 0) return;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const object of pool) {
+        minX = Math.min(minX, object.x);
+        minY = Math.min(minY, object.y);
+        maxX = Math.max(maxX, object.x + object.width);
+        maxY = Math.max(maxY, object.y + object.height);
+      }
+      api.flyToRect(
+        { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
+        { padding: 120, maxZoom: 1 },
+      );
+      return;
+    }
+
+    // Leave room above for the frame's name and the top bar, and below for
+    // the dock, so the whole space reads clearly once the flight lands.
+    const frame = framesRef.current.find((candidate) => candidate.id === id);
+    if (frame) {
+      api.flyToRect(
+        { x: frame.x, y: frame.y - 90, width: frame.width, height: frame.height + 150 },
+        { padding: 90, maxZoom: 1.15 },
+      );
+    }
+  }, []);
+
+  // Catch-up compares against synced data, so it waits for the connection.
+  const [docReady, setDocReady] = useState(false);
+  useEffect(() => {
+    if (status === 'connected') setDocReady(true);
+  }, [status]);
+
+  // The opening moment: once the board has synced, glide to frame its content
+  // (once per visit). Skipped when the viewer is following a presenter.
+  const openedRef = useRef(false);
+  useEffect(() => {
+    if (!docReady || openedRef.current) return;
+    const timer = window.setTimeout(() => {
+      openedRef.current = true;
+      if (canvasApiRef.current?.isFollowing) return;
+      selectSpace('all');
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [docReady, selectSpace]);
+
+  const canAskAi = canWrite && !playground.archived && can('object:create');
+  const activeSpaceName =
+    activeSpace === 'all'
+      ? null
+      : (canvas.frames.find((frame) => frame.id === activeSpace)?.name ?? null);
+  const aiSuggestions = activeSpaceName
+    ? [
+        `Brainstorm ideas for ${activeSpaceName}`,
+        `Turn ${activeSpaceName} into next steps`,
+        `Summarize ${activeSpaceName}`,
+      ]
+    : ['Brainstorm ideas for this board', 'Plan the next steps', 'Summarize what is here'];
+
+  const askAi = useCallback(
+    async (prompt: string): Promise<boolean> => {
+      const api = canvasApiRef.current;
+      if (!api) return false;
+
+      const result = await draftOnCanvasAction({
+        playgroundId: playground.id,
+        prompt,
+        context: boardContext(api),
+      });
+      if (!result.ok) {
+        toast.error(result.error);
+        return false;
+      }
+
+      const frameId = api.insertDraft(result.data);
+      if (!frameId) {
+        toast.error('You can view this playground but not add to it.');
+        return false;
+      }
+      const frame = api.getObjects().find((object) => object.id === frameId);
+      if (frame) api.flyToRect(frame, { padding: 120, maxZoom: 1 });
+
+      toast.toast({
+        kind: 'success',
+        message: `Added ${result.data.notes.length} notes to ${result.data.title}.`,
+        action: { label: 'Undo', onClick: () => canvasApiRef.current?.undo() },
+      });
+      return true;
+    },
+    [playground.id, toast],
+  );
 
   /**
    * Context menu contents.
@@ -946,23 +1069,68 @@ function PlaygroundRoom({
         playground={playground}
         saveStatus={saveStatus}
         connectionStatus={status}
-        toolbarColumns={toolbarColumns}
-        onToolbarColumnsChange={patchToolbarColumns}
         onOpenPalette={() => setPaletteOpen(true)}
-      />
+      >
+        <CatchUp
+          playgroundId={playground.id}
+          viewerId={viewer.id}
+          members={members}
+          ready={docReady}
+          frames={canvas.frames}
+          getObjects={canvas.getObjects}
+          getViewport={canvas.viewport}
+          flyToRect={canvas.flyToRect}
+        />
+        <FocusTimer />
+      </TopBar>
+
+      <SpacesSwitcher frames={canvas.frames} activeId={activeSpace} onSelect={selectSpace} />
 
       {/* Right cluster: session control beside the faces it concerns. */}
       <div className="overlay top-3 right-3 flex items-center gap-2">
-        <SessionControls
-          presenter={presenter}
-          viewer={viewer}
-          members={members}
-          can={can}
-          client={client}
-          isFollowing={canvas.isFollowing}
-          onToggleFollow={() => canvas.setFollowing(!canvas.isFollowing)}
-        />
-        <PresenceBar client={client} members={members} viewerId={viewer.id} can={can} inline />
+        <div className="flex items-center gap-2 max-[900px]:hidden">
+          <SessionControls
+            presenter={presenter}
+            viewer={viewer}
+            members={members}
+            can={can}
+            client={client}
+            isFollowing={canvas.isFollowing}
+            onToggleFollow={() => canvas.setFollowing(!canvas.isFollowing)}
+          />
+        </div>
+        <div className="glass flex h-[52px] items-center gap-1 pr-1.5 pl-2.5">
+          <div className="max-[760px]:hidden">
+            <PresenceBar client={client} members={members} viewerId={viewer.id} can={can} bare />
+          </div>
+          <span
+            className="mx-1 h-5 w-px bg-[var(--color-chrome-border)] max-[760px]:hidden"
+            aria-hidden
+          />
+          <ChatToggleButton
+            open={chatOpen}
+            onToggle={() => {
+              setFilesOpen(false);
+              setChatOpen((open) => !open);
+            }}
+          />
+          <Tooltip label="Files">
+            <button
+              type="button"
+              className="tool-button"
+              data-active={filesOpen}
+              onClick={() => {
+                setChatOpen(false);
+                setFilesOpen((open) => !open);
+              }}
+              aria-label="Toggle files"
+              aria-pressed={filesOpen}
+            >
+              <FolderIcon size={17} />
+            </button>
+          </Tooltip>
+        </div>
+        <ShareButton />
       </div>
 
       {contextMenu && contextMenuEntries.length > 0 ? (
@@ -976,7 +1144,6 @@ function PlaygroundRoom({
 
       {canWrite && !playground.archived ? (
         <Toolbar
-          visibleColumns={toolbarColumns}
           tool={canvas.tool}
           onToolChange={canvas.setTool}
           onQuickCreate={(kind, template) => void handleCreateApp(kind, template)}
@@ -992,15 +1159,12 @@ function PlaygroundRoom({
           stickyTone={canvas.stickyTone}
           onStickyToneChange={canvas.setStickyTone}
           onAttachLink={() => setLinkDialogOpen(true)}
-          onOpenChat={() => setChatOpen(true)}
           onApplyAnimation={(preset, durationMs, delayMs) =>
             canvas.applyAnimation(preset, durationMs, delayMs)
           }
           selectionAnimation={selectionAnimation}
-          canUndo={canvas.canUndo}
-          canRedo={canvas.canRedo}
-          onUndo={canvas.undo}
-          onRedo={canvas.redo}
+          onAskAi={canAskAi ? askAi : undefined}
+          aiSuggestions={aiSuggestions}
         />
       ) : null}
 
@@ -1044,41 +1208,24 @@ function PlaygroundRoom({
         Anchoring the cluster to the left edge solves the collision at its
         cause and removes the magic offsets: the row sizes itself.
       */}
-      <div className="overlay bottom-3 left-3 flex items-center gap-1.5">
+      <div className="overlay bottom-4 left-3 flex items-center gap-2 max-[1180px]:bottom-[100px]">
+        {canWrite && !playground.archived ? (
+          <HistoryPill
+            canUndo={canvas.canUndo}
+            canRedo={canvas.canRedo}
+            onUndo={canvas.undo}
+            onRedo={canvas.redo}
+          />
+        ) : null}
         <MediaDock
           client={client}
           mesh={mesh}
           can={can}
           viewerId={viewer.id}
-          // Chat and files both open into the same right-hand strip the video
-          // column uses, so the column steps aside rather than hiding under
-          // them.
+          // Chat and files open into the right-hand strip the video column
+          // uses, so the column steps aside rather than hiding under them.
           sidePanelOpen={chatOpen || filesOpen}
         />
-
-        {/* Chat and files sit beside the media dock rather than inside it, so
-            the dock stays purely about devices. */}
-        {!chatOpen ? (
-          <div className="toolbar">
-            <ChatToggleButton open={chatOpen} onToggle={() => setChatOpen(true)} />
-          </div>
-        ) : null}
-
-        {!filesOpen ? (
-          <div className="toolbar">
-            <Tooltip label="Files">
-              <button
-                type="button"
-                className="tool-button"
-                onClick={() => setFilesOpen(true)}
-                aria-label="Toggle files"
-                aria-pressed={filesOpen}
-              >
-                <FolderIcon size={16} />
-              </button>
-            </Tooltip>
-          </div>
-        ) : null}
       </div>
 
       <ChatPanel
@@ -1221,7 +1368,7 @@ function SupervisionNotice() {
     'AI supervision is on for this playground. Activity events are analysed against the host’s rules.';
 
   return (
-    <div className="overlay bottom-3 left-1/2 max-w-[calc(100vw-2rem)] -translate-x-1/2 sm:max-w-[calc(100vw-36rem)]">
+    <div className="overlay bottom-[100px] left-1/2 max-w-[calc(100vw-2rem)] -translate-x-1/2 sm:max-w-[calc(100vw-36rem)]">
       <div className="panel-chrome flex items-center gap-2 px-3 py-1.5 text-[11px] text-[var(--color-chrome-muted)]">
         <span
           className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-warning)]"
@@ -1235,6 +1382,46 @@ function SupervisionNotice() {
       </div>
     </div>
   );
+}
+
+// ---------------------------------------------------------------------------
+// Ask AI helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * What the AI sees of the board: the space names, then the text of notes and
+ * text objects currently in view. Bounded so a huge board never becomes a
+ * huge prompt.
+ */
+function boardContext(api: ReturnType<typeof useCanvasController>): string {
+  const viewport = api.viewport();
+  const view = {
+    x: viewport.x,
+    y: viewport.y,
+    width: viewport.width / Math.max(viewport.zoom, 0.01),
+    height: viewport.height / Math.max(viewport.zoom, 0.01),
+  };
+
+  const lines: string[] = [];
+  if (api.frames.length > 0) {
+    lines.push(`Spaces on this board: ${api.frames.map((frame) => frame.name).join(', ')}`);
+  }
+
+  for (const object of api.getObjects()) {
+    if (lines.length >= 60) break;
+    if (object.hidden) continue;
+    const text = (object as { text?: string }).text ?? (object as { title?: string }).title;
+    if (!text || !text.trim()) continue;
+    const inView =
+      object.x + object.width >= view.x &&
+      object.x <= view.x + view.width &&
+      object.y + object.height >= view.y &&
+      object.y <= view.y + view.height;
+    if (!inView) continue;
+    lines.push(`- ${text.trim().replace(/\s+/g, ' ').slice(0, 200)}`);
+  }
+
+  return lines.join('\n').slice(0, 5800);
 }
 
 // ---------------------------------------------------------------------------
